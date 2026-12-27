@@ -1949,7 +1949,8 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
                 positiveCount++;
 
             int multiplier = CMHCMultipliers[positiveCount];
-            historyEntry << bonus * weight * multiplier / 65536 + 73 * (i < 2);
+            // Sacrifice some precision to avoid int overflow
+            historyEntry << (bonus * weight / 64) * multiplier / 1024 + 73 * (i < 2);
         }
     }
 }

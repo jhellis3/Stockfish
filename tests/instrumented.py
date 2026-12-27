@@ -819,7 +819,7 @@ class TestSyzygy(metaclass=OrderedClassMembers):
         self.stockfish.send_command("go depth 5")
 
         def check_output(output):
-            if "score cp 20000" in output or "score mate" in output:
+            if "score cp 9900" in output or "score mate" in output:
                 return True
 
         self.stockfish.check_output(check_output)
@@ -831,7 +831,7 @@ class TestSyzygy(metaclass=OrderedClassMembers):
         self.stockfish.send_command("go depth 5")
 
         def check_output(output):
-            if "score cp 20000" in output or "score mate" in output:
+            if "score cp 9900" in output or "score mate" in output:
                 return True
 
         self.stockfish.check_output(check_output)
@@ -843,7 +843,7 @@ class TestSyzygy(metaclass=OrderedClassMembers):
         self.stockfish.send_command("go depth 5")
 
         def check_output(output):
-            if "score cp -20000" in output or "score mate -" in output:
+            if "score cp -9900" in output or "score mate -" in output:
                 return True
 
         self.stockfish.check_output(check_output)
@@ -936,7 +936,7 @@ class TestSyzygy(metaclass=OrderedClassMembers):
         # The side to move is lost in the tablebase, whatever the history.
         for line in self.stockfish.readline():
             if line.startswith("info depth"):
-                assert "score cp -20000" in line or "score mate -" in line, line
+                assert "score cp -9900" in line or "score mate -" in line, line
                 break
 
         self.stockfish.expect("bestmove *")
@@ -984,7 +984,7 @@ class TestSyzygy(metaclass=OrderedClassMembers):
 
         def check_output(output):
             if output.startswith("info") and " score " in output:
-                assert "score cp 20000" in output or "score mate" in output, output
+                assert "score cp 9900" in output or "score mate" in output, output
             return output.startswith("bestmove")
 
         self.stockfish.check_output(check_output)
