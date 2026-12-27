@@ -1260,9 +1260,11 @@ Value Search::Worker::search(
         }
 
         // Probcut
+        assert(is_valid(beta));
         if (    capture
             && !PvNode
             &&  eval >= beta
+            && !ss->inCheck
             && !is_decisive(eval)
             && !is_decisive(beta)
             &&  depth > 4
