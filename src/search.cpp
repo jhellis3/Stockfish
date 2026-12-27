@@ -606,7 +606,6 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV) {
 
     // Start with a small aspiration window and, in the case of a fail
     // high/low, enlarge the window progressively.
-    int failedHighCnt = 0;
     while (true)
     {
         const Value bestValue = search<Root>(rootPos, ss, alpha, beta, rootDepth, false);
@@ -638,7 +637,6 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV) {
             beta  = alpha;
             alpha = std::max(bestValue - delta, -VALUE_INFINITE);
 
-            failedHighCnt = 0;
             if (is_mainthread())
                 main_manager()->stopOnPonderhit = false;
         }
@@ -646,7 +644,6 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV) {
         {
             alpha = std::max(beta - delta, alpha);
             beta  = std::min(bestValue + delta, VALUE_INFINITE);
-            ++failedHighCnt;
         }
 
         delta += 49 * delta / 128;
