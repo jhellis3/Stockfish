@@ -602,7 +602,7 @@ int UCIEngine::to_int(Value v, const Position& pos) {
 
     auto [a, b] = win_rate_params(pos);
 
-    return std::round(a * int(v) / 100);
+    return int(std::round(a * int(v) / 100));
 }
 
 std::string UCIEngine::wdl(Value v, const Position& pos) {
