@@ -332,7 +332,6 @@ class Worker {
     Position  rootPos;
     RootMoves rootMoves;
     Depth     rootDepth;
-    Value     rootDelta; // review
     Value     pvValue;
 
     PVMoves lastIterationIdxPV;

@@ -549,7 +549,7 @@ bool Search::Worker::iterative_deepening() {
 
             // Stop the search if we have only one legal move, or if available time elapsed
             if (   (rootMoves.size() == 1 && (elapsedT > optimumT / 16))
-                || elapsedT > std::min(4.33 * optimumT, maximumT) // review
+                || elapsedT > std::min(4.33 * optimumT, maximumT)
                 || elapsedT > optimumT * fallingEval * bestMoveInstability)
             {
                 // If we are allowed to ponder do not stop the search now but
@@ -573,7 +573,7 @@ bool Search::Worker::iterative_deepening() {
     if (!mainThread)
         return false;
 
-    mainThread->previousTimeReduction = timeReduction; // review
+    mainThread->previousTimeReduction = timeReduction;
 
     return uciPvSent;
 }
@@ -753,7 +753,7 @@ Value Search::Worker::search(
     SearchedList quietsSearched;
 
     // Step 1. Initialize node
-    Worker* thisThread  = this; // review
+    Worker* thisThread  = this;
     ss->inCheck         = pos.checkers();
     priorCapture        = pos.captured_piece();
     Color us            = pos.side_to_move();
@@ -985,7 +985,7 @@ Value Search::Worker::search(
            && !ss->ttPv
            && !(thisThread->nmpGuard && nullParity)
            &&  eval - futilityMargin >= beta)
-           return (702 * beta + 322 * eval) / 1024; // review
+           return (702 * beta + 322 * eval) / 1024;
 
        // Step 9. Null move search with verification search (~35 Elo)
        if (   !thisThread->nmpGuard
@@ -1189,7 +1189,7 @@ Value Search::Worker::search(
         // Calculate new depth for this move
         newDepth = depth - 1;
 
-        int r = reduction(improving, depth, moveCount) + ss->ttPv; // review
+        int r = reduction(improving, depth, moveCount) + ss->ttPv;
 
         // Step 15. Pruning at shallow depths.
         // Depth conditions are important for mate finding.
@@ -1393,7 +1393,7 @@ Value Search::Worker::search(
 
             // If expected reduction is high, we reduce search depth here
             value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha,
-                                   newDepth - (r > 5) - (r > 5 && newDepth > 2), !cutNode); // review
+                                   newDepth - (r > 5) - (r > 5 && newDepth > 2), !cutNode);
         }
 
         // Step 20. For PV nodes only, do a full PV search on the first move

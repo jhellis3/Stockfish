@@ -102,7 +102,7 @@ struct TTEntry {
 
 static constexpr int ClusterSize = 2;
 static constexpr int KeyBits     = 32;
-static constexpr u64 KeyMask     = (1ULL << KeyBits) - 1; // review
+static constexpr u64 KeyMask     = (1ULL << KeyBits) - 1;
 
 struct Cluster {
     // keys contains the low 32 bits of the Zobrist keys of the 2 TT entries in this cluster,

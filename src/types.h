@@ -170,7 +170,7 @@ constexpr bool is_win(Value value) {
 
 constexpr bool is_loss(Value value) {
     assert(is_valid(value));
-    return value != -VALUE_INFINITE && value < -VALUE_MAX_EVAL; //review
+    return value != -VALUE_INFINITE && value < -VALUE_MAX_EVAL;
 }
 
 constexpr bool is_decisive(Value value) { return is_win(value) || is_loss(value); }
