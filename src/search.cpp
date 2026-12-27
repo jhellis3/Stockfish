@@ -549,7 +549,8 @@ bool Search::Worker::iterative_deepening() {
 
             // Stop the search if we have only one legal move, or if available time elapsed
             if (   (rootMoves.size() == 1 && (elapsedT > optimumT / 16))
-                || elapsedT > std::min(int64_t(4.33 * optimumT), maximumT)
+                || elapsedT > optimumT * 5
+                || elapsedT > maximumT
                 || elapsedT > optimumT * fallingEval * bestMoveInstability)
             {
                 // If we are allowed to ponder do not stop the search now but
