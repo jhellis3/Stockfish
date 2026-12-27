@@ -242,7 +242,7 @@ class TestInteractive(metaclass=OrderedClassMembers):
         self.stockfish.clear_output()
 
     def test_startup_output(self):
-        self.stockfish.starts_with("Stockfish")
+        self.stockfish.starts_with("Crystal")
 
     def test_uci_command(self):
         self.stockfish.send_command("uci")
@@ -800,7 +800,7 @@ class TestSyzygy(metaclass=OrderedClassMembers):
         self.stockfish.clear_output()
 
     def test_syzygy_setup(self):
-        self.stockfish.starts_with("Stockfish")
+        self.stockfish.starts_with("Crystal")
         self.stockfish.send_command("uci")
         self.stockfish.send_command(
             f"setoption name SyzygyPath value {os.path.join(PATH, 'syzygy')}"
@@ -1063,7 +1063,7 @@ class TestCastlingRightsSanitization(metaclass=OrderedClassMembers):
         self.stockfish.setoption("UCI_Chess960", "true")
         self.stockfish.send_command("position fen r3k3/8/8/8/8/8/8/4K3 w c - 0 1")
         self.stockfish.send_command("d")
-        
+
         self.stockfish.expect_for_line_matching("Fen*", "*r3k3/8/8/8/8/8/8/4K3 w - - 0 1")
 
         self.stockfish.setoption("UCI_Chess960", "false")

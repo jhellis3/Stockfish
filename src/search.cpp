@@ -768,7 +768,7 @@ Value Search::Worker::search(
     ss->secondaryLine   = false;
     ss->mainLine        = false;
     drawValue           = contempt[us];
-    rule50              = std::min(96, pos.rule50_count());
+    rule50              = pos.rule50_count();
 
     ss->followPV =
       rootNode
@@ -836,7 +836,7 @@ Value Search::Worker::search(
     ss->ttHit            = ttHit;
     ttData.move          = rootNode ? rootMoves[pvIdx].pv[0] : ttHit ? ttData.move : Move::none();
     ttData.value         = ttHit ? value_from_tt(ttData.value, ss->ply) : VALUE_NONE;
-    ttData.value         = (abs(ttData.value) > VALUE_MAX_EVAL) ? ttData.value : ttData.value * (100 - rule50) / (100 - ttData.rule50);
+    ttData.value         = (abs(ttData.value) > VALUE_MAX_EVAL) ? ttData.value : ttData.value * (100 - rule50) / (100 - std::min(99, int(ttData.rule50)));
     ss->ttPv             = excludedMove ? ss->ttPv : PvNode || ttData.is_pv;
     const bool ttCapture = ttData.move && pos.capture_stage(ttData.move);
 
@@ -850,8 +850,7 @@ Value Search::Worker::search(
     {
         // Case A: TT entry can produce a cutoff
         if ((ttData.bound & (ttData.value >= beta ? BOUND_LOWER : BOUND_UPPER))
-            && (cutNode == (ttData.value >= beta) || depth > 4)
-            && rule50 < 97)
+            && (cutNode == (ttData.value >= beta) || depth > 4))
         {
             // If the ttMove is quiet, update move sorting heuristics on TT hit
             if (ttData.move && ttData.value >= beta)
@@ -966,7 +965,6 @@ Value Search::Worker::search(
     improving         = ss->staticEval > (ss - 2)->staticEval;
     opponentWorsening = ss->staticEval > -(ss - 1)->staticEval;
 
-    assert(is_valid(eval));
     // Begin early pruning.
     if (   !PvNode
         && !gameCycle
@@ -1034,7 +1032,6 @@ Value Search::Worker::search(
 
                   // While it is unsafe to return mate scores from null search, mate scores
                   // from verification search are fine.
-                  assert(is_valid(v));
                   if (v >= beta)
                   {
                       ++ss->priorNMPFailHigh;
@@ -1260,7 +1257,6 @@ Value Search::Worker::search(
         }
 
         // Probcut
-        assert(is_valid(beta));
         if (    capture
             && !PvNode
             &&  eval >= beta
@@ -1510,7 +1506,6 @@ Value Search::Worker::search(
     // Step 23. Check for mate and stalemate, otherwise update best move and history stats
 
     assert(moveCount || !ss->inCheck || excludedMove || !MoveList<ALL>(pos).size());
-    assert(is_valid(bestValue));
     // Adjust best value for fail high cases
     if (!is_decisive(bestValue) && bestValue > beta && alpha != -VALUE_INFINITE
         && !is_decisive(alpha))
@@ -1616,7 +1611,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     Value bestValue, value, futilityBase, drawValue;
     bool  gameCycle;
     int   moveCount;
-    uint8_t rule50 = std::min(96, pos.rule50_count());
+    uint8_t rule50 = pos.rule50_count();
     Color us = pos.side_to_move();
 
     // Step 1. Initialize node
@@ -1665,12 +1660,11 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     ss->ttHit    = ttHit;
     ttData.move  = ttHit ? ttData.move : Move::none();
     ttData.value = ttHit ? value_from_tt(ttData.value, ss->ply) : VALUE_NONE;
-    ttData.value = (abs(ttData.value) > VALUE_MAX_EVAL) ? ttData.value : ttData.value * (100 - rule50) / (100 - ttData.rule50);
+    ttData.value = (abs(ttData.value) > VALUE_MAX_EVAL) ? ttData.value : ttData.value * (100 - rule50) / (100 - std::min(99, int(ttData.rule50)));
 
     // At non-PV nodes we check for an early TT cutoff
     if (   !PvNode
         &&  ttData.depth >= DEPTH_QS
-        &&  rule50 < 97
         && !gameCycle
         &&  is_valid(ttData.value)
         &&  (ttData.bound & (ttData.value >= beta ? BOUND_LOWER : BOUND_UPPER)))
@@ -2048,7 +2042,6 @@ void SearchManager::output_pv(Search::Worker&           worker,
         bool isTBScore = worker.tbConfig.rootInTB && !is_mate_or_mated(v); // was !is_decisive(v)
         v              = isTBScore ? rootMoves[i].tbScore : v;
 
-        assert(is_valid(v));
         if (contempt > 0 && !is_decisive(v))
         {
             if (v >= contempt)

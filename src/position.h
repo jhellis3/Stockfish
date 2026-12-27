@@ -310,7 +310,7 @@ inline Bitboard Position::pinners(Color c) const { return st->pinners[c]; }
 inline Bitboard Position::check_squares(PieceType pt) const { return st->checkSquares[pt]; }
 
 inline Key Position::key() const {
-  return st->rule50 < 97 ? st->key : st->key ^ make_key(97); //keys above 97 can't be used for a transposition without exceeding 50mr
+  return st->rule50 < 97 ? st->key : st->key ^ make_key(97); // keys above 96 can't be used for a transposition without exceeding 50mr
 }
 
 inline Key Position::pawn_key() const { return st->pawnKey ^ sideToMove; }
