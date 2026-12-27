@@ -966,6 +966,7 @@ Value Search::Worker::search(
     improving         = ss->staticEval > (ss - 2)->staticEval;
     opponentWorsening = ss->staticEval > -(ss - 1)->staticEval;
 
+    assert(is_valid(eval));
     // Begin early pruning.
     if (   !PvNode
         && !gameCycle
@@ -1033,6 +1034,7 @@ Value Search::Worker::search(
 
                   // While it is unsafe to return mate scores from null search, mate scores
                   // from verification search are fine.
+                  assert(is_valid(v));
                   if (v >= beta)
                   {
                       ++ss->priorNMPFailHigh;
@@ -1506,7 +1508,7 @@ Value Search::Worker::search(
     // Step 23. Check for mate and stalemate, otherwise update best move and history stats
 
     assert(moveCount || !ss->inCheck || excludedMove || !MoveList<ALL>(pos).size());
-
+    assert(is_valid(bestValue));
     // Adjust best value for fail high cases
     if (!is_decisive(bestValue) && bestValue > beta && alpha != -VALUE_INFINITE
         && !is_decisive(alpha))
@@ -1689,6 +1691,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
                     ? ttData.value
                     : ss->staticEval;
 
+        assert(is_valid(bestValue));
         // Stand pat. Return immediately if static value is at least beta
         if (bestValue >= beta)
         {
@@ -1729,7 +1732,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         moveCount++;
 
         // Step 6. Pruning
-        if (bestValue > -VALUE_MAX_EVAL)
+        if (bestValue >= -VALUE_MAX_EVAL)
         {
             // Futility pruning and moveCount pruning
             if (   !givesCheck
@@ -2043,6 +2046,7 @@ void SearchManager::output_pv(Search::Worker&           worker,
         bool isTBScore = worker.tbConfig.rootInTB && !is_mate_or_mated(v); // was !is_decisive(v)
         v              = isTBScore ? rootMoves[i].tbScore : v;
 
+        assert(is_valid(v));
         if (contempt > 0 && !is_decisive(v))
         {
             if (v >= contempt)
