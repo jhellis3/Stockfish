@@ -212,6 +212,7 @@ class ValueList {
    public:
     usize size() const { return size_; }
     int   ssize() const { return int(size_); }
+    void  clear() { size_ = 0; }
     void  push_back(const T& value) {
         assert(size_ < MaxSize);
         values_[size_++] = value;
@@ -231,6 +232,11 @@ class ValueList {
         size_ += count;
         assert(size_ <= MaxSize);
         return result;
+    }
+    void append(const T* first, const T* last) {
+        assert(usize(last - first) <= MaxSize - size_);
+        std::copy(first, last, values_ + size_);
+        size_ += last - first;
     }
 
    private:
@@ -530,11 +536,14 @@ void move_to_front(std::vector<T>& vec, Predicate pred) {
 
 #if defined(__GNUC__)
     #define sf_always_inline inline __attribute__((always_inline))
+    #define sf_never_inline __attribute__((noinline))
 #elif defined(_MSC_VER)
     #define sf_always_inline __forceinline
+    #define sf_never_inline __declspec(noinline)
 #else
     // plain inline for other compilers
     #define sf_always_inline inline
+    #define sf_never_inline
 #endif
 
 #if defined(__clang__)
