@@ -36,19 +36,11 @@
 
 namespace Stockfish::Eval::NNUE {
 
-// Returns the inverse of a permutation
-template<usize Len>
-constexpr std::array<usize, Len> invert_permutation(const std::array<usize, Len>& order) {
-    std::array<usize, Len> inverse{};
-    for (usize i = 0; i < order.size(); i++)
-        inverse[order[i]] = i;
-    return inverse;
-}
-
 // Divide a byte region of size TotalSize to chunks of size
 // BlockSize, and permute the blocks by a given order
-template<usize BlockSize, typename T, usize N, usize OrderSize>
-void permute(std::array<T, N>& data, const std::array<usize, OrderSize>& order) {
+template<usize BlockSize, const auto& Order, typename T, usize N>
+void permute(std::array<T, N>& data) {
+    constexpr usize OrderSize = Order.size();
     constexpr usize TotalSize = N * sizeof(T);
 
     static_assert(TotalSize % (BlockSize * OrderSize) == 0,
@@ -67,7 +59,7 @@ void permute(std::array<T, N>& data, const std::array<usize, OrderSize>& order) 
         for (usize j = 0; j < OrderSize; j++)
         {
             auto* const buffer_chunk = &buffer[j * BlockSize];
-            auto* const value_chunk  = &values[order[j] * BlockSize];
+            auto* const value_chunk  = &values[Order[j] * BlockSize];
 
             std::copy(value_chunk, value_chunk + BlockSize, buffer_chunk);
         }
@@ -93,17 +85,12 @@ class FeatureTransformer {
     static constexpr IndexType InputDimensions       = PsqDimensions + ThreatAndPpDimensions;
     static constexpr IndexType OutputDimensions      = HalfDimensions;
     static constexpr IndexType ThreatWeightSize      = ThreatInputDimensions * HalfDimensions;
-    static constexpr IndexType ThreatPsqtWeightSize  = ThreatInputDimensions * PSQTBuckets;
     static constexpr IndexType PairWeightSize        = PairInputDimensions * HalfDimensions;
-    static constexpr IndexType PairPsqtWeightSize    = PairInputDimensions * PSQTBuckets;
     static constexpr IndexType ThreatAndPpWeightSize = ThreatAndPpDimensions * HalfDimensions;
-    static constexpr IndexType ThreatAndPpPsqtSize   = ThreatAndPpDimensions * PSQTBuckets;
 
     using BiasesArray            = std::array<BiasType, HalfDimensions>;
     using WeightArray            = std::array<WeightType, HalfDimensions * PsqDimensions>;
     using ThreatAndPpWeightArray = std::array<ThreatWeightType, ThreatAndPpWeightSize>;
-    using PsqtWeightArray        = std::array<PSQTWeightType, PSQTBuckets * PsqDimensions>;
-    using ThreatAndPpPsqtArray   = std::array<PSQTWeightType, ThreatAndPpPsqtSize>;
 
     // Size of forward propagation buffer
     static constexpr usize BufferSize = OutputDimensions * sizeof(OutputType);
@@ -129,8 +116,6 @@ class FeatureTransformer {
 #endif
     }();
 
-    static constexpr auto InversePackusEpi16Order = invert_permutation(PackusEpi16Order);
-
     static constexpr u32 combine_hash(std::initializer_list<u32> hashes) {
         u32 hash = 0;
         for (const auto component_hash : hashes)
@@ -149,57 +134,29 @@ class FeatureTransformer {
     }
 
     void permute_weights() {
-        permute<16>(biases, PackusEpi16Order);
-        permute<16>(weights, PackusEpi16Order);
+        permute<16, PackusEpi16Order>(biases);
 
-        permute<8>(threatAndPpWeights, PackusEpi16Order);
-    }
-
-    void unpermute_weights() {
-        permute<16>(biases, InversePackusEpi16Order);
-        permute<16>(weights, InversePackusEpi16Order);
-        permute<8>(threatAndPpWeights, InversePackusEpi16Order);
+        // With USE_PAIRED_WIDENING_ADD the unpack step is the inverse of the packus
+        // step, so we don't need to permute the weights at all
+#if !defined(USE_PAIRED_WIDENING_ADD)
+        permute<8, PackusEpi16Order>(weights);
+        permute<8, PackusEpi16Order>(threatAndPpWeights);
+#endif
     }
 
     ThreatWeightType* threatWeightData() { return threatAndPpWeights.data(); }
     ThreatWeightType* pawnPairWeightData() { return threatWeightData() + ThreatWeightSize; }
-    PSQTWeightType*   threatPsqtData() { return threatAndPpPsqtWeights.data(); }
-    PSQTWeightType*   pawnPairPsqtData() { return threatPsqtData() + ThreatPsqtWeightSize; }
-
 
     // Read network parameters
     bool read_parameters(std::istream& stream) {
-        read_leb_128(stream, biases);
+        read_little_endian(stream, biases.data(), HalfDimensions);
 
         read_little_endian(stream, threatWeightData(), ThreatWeightSize);
-        read_leb_128(stream, threatPsqtData(), ThreatPsqtWeightSize);
         read_little_endian(stream, pawnPairWeightData(), PairWeightSize);
-        read_leb_128(stream, pawnPairPsqtData(), PairPsqtWeightSize);
 
-        read_leb_128(stream, weights);
-        read_leb_128(stream, psqtWeights);
+        read_little_endian(stream, weights.data(), weights.size());
 
         permute_weights();
-
-        return !stream.fail();
-    }
-
-    // Write network parameters
-    bool write_parameters(std::ostream& stream) const {
-        std::unique_ptr<FeatureTransformer> copy = std::make_unique<FeatureTransformer>(*this);
-
-        copy->unpermute_weights();
-
-        write_leb_128<BiasType>(stream, copy->biases);
-
-
-        write_little_endian(stream, copy->threatWeightData(), ThreatWeightSize);
-        write_leb_128(stream, copy->threatPsqtData(), ThreatPsqtWeightSize);
-        write_little_endian(stream, copy->pawnPairWeightData(), PairWeightSize);
-        write_leb_128(stream, copy->pawnPairPsqtData(), PairPsqtWeightSize);
-
-        write_leb_128<WeightType>(stream, copy->weights);
-        write_leb_128<PSQTWeightType>(stream, copy->psqtWeights);
 
         return !stream.fail();
     }
@@ -209,38 +166,32 @@ class FeatureTransformer {
 
         hash_combine(h, get_raw_data_hash(biases));
         hash_combine(h, get_raw_data_hash(weights));
-        hash_combine(h, get_raw_data_hash(psqtWeights));
 
         hash_combine(h, get_raw_data_hash(threatAndPpWeights));
-        hash_combine(h, get_raw_data_hash(threatAndPpPsqtWeights));
 
         hash_combine(h, get_hash_value());
 
         return h;
     }
 
+    const WeightType* psq_weights(int block) const {
+        return &weights[usize(PSQFeatureSet::block_offset(block)) * HalfDimensions];
+    }
+
     // Convert input features
-    i32 transform(const Position&                             pos,
-                  AccumulatorStack&                           accumulatorStack,
-                  AccumulatorCaches&                          cache,
-                  OutputType*                                 output,
-                  int                                         bucket,
-                  [[maybe_unused]] NNZInfo<OutputDimensions>& nnzInfo) const {
+    void transform(const Position&                             pos,
+                   AccumulatorStack&                           accumulatorStack,
+                   AccumulatorCaches&                          cache,
+                   OutputType*                                 output,
+                   [[maybe_unused]] NNZInfo<OutputDimensions>& nnzInfo) const {
         accumulatorStack.evaluate(pos, *this, cache);
         const auto& accumulatorState = accumulatorStack.latest();
 
-        const Color perspectives[2]  = {pos.side_to_move(), ~pos.side_to_move()};
-        const auto& psqtAccumulation = accumulatorState.psqtAccumulation;
-        const auto  psqt =
-          (psqtAccumulation[perspectives[0]][bucket] - psqtAccumulation[perspectives[1]][bucket])
-          / 2;
-
-        const auto& accumulation = accumulatorState.accumulation;
+        const Color perspectives[2] = {pos.side_to_move(), ~pos.side_to_move()};
+        const auto& accumulation    = accumulatorState.accumulation;
 
         for (IndexType p = 0; p < 2; ++p)
             transform_perspective(accumulation[perspectives[p]], output, p, nnzInfo);
-
-        return psqt;
     }
 
    private:
@@ -303,7 +254,7 @@ class FeatureTransformer {
         for (IndexType j = 0; j < NumOutputChunks; j += 2)
         {
             vec_t packed[2];
-            for (IndexType k = 0; k < 2; ++k)
+            UNROLLED_FOR (IndexType k = 0; k < 2; ++k)
             {
                 const IndexType i = (j + k) * 2;
 
@@ -423,8 +374,6 @@ class FeatureTransformer {
     static_assert(PairFeatureSet::IndexBase == ThreatFeatureSet::Dimensions);
 
     alignas(CacheLineSize) ThreatAndPpWeightArray threatAndPpWeights;
-    alignas(CacheLineSize) PsqtWeightArray psqtWeights;
-    alignas(CacheLineSize) ThreatAndPpPsqtArray threatAndPpPsqtWeights;
 };
 
 }  // namespace Stockfish::Eval::NNUE

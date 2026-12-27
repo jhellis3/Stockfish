@@ -17,7 +17,7 @@ echo "reprosearch testing started"
 # the same node count for each iteration.
 cat << EOF > repeat.exp
  set timeout 10
- spawn ./crystal
+ spawn ./stockfish
  lassign \$argv nodes
 
  send "uci\n"

@@ -57,9 +57,6 @@ class ClippedReLU {
     // Read network parameters
     bool read_parameters(std::istream&) { return true; }
 
-    // Write network parameters
-    bool write_parameters(std::ostream&) const { return true; }
-
     usize get_content_hash() const {
         usize h = 0;
         hash_combine(h, get_hash_value(0));
@@ -103,7 +100,7 @@ class ClippedReLU {
         constexpr IndexType Start = NumChunks * 16;
 
     #elif defined(USE_NEON)
-        constexpr IndexType    NumChunks = InputDimensions / (SimdWidth / 2);
+        constexpr IndexType    NumChunks = InputDimensions / 8;
         const SIMD::vec_i8x8_t Zero      = {0};
         const auto             in        = reinterpret_cast<const SIMD::vec_i32x4_t*>(input);
         const auto             out       = reinterpret_cast<SIMD::vec_i8x8_t*>(output);
@@ -115,7 +112,7 @@ class ClippedReLU {
             pack[1]         = vqshrn_n_s32(in[i * 2 + 1], WeightScaleBitsLocal);
             out[i]          = vmax_s8(vqmovn_s16(shifted), Zero);
         }
-        constexpr IndexType Start = NumChunks * (SimdWidth / 2);
+        constexpr IndexType Start = NumChunks * 8;
 
     #elif defined(USE_LASX)
         constexpr IndexType NumChunks = InputDimensions / 32;
@@ -165,10 +162,8 @@ class ClippedReLU {
     #endif
 
         for (IndexType i = Start; i < InputDimensions; ++i)
-        {
             output[i] =
               static_cast<OutputType>(std::clamp(input[i] >> WeightScaleBitsLocal, 0, 127));
-        }
     }
 #endif
 };

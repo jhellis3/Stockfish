@@ -23,13 +23,13 @@
 #include <iostream>
 #include <memory>
 #include <optional>
-#include <string>
 #include <string_view>
 #include <filesystem>
 
-#include "../types.h"
 #include "../misc.h"
+#include "../types.h"
 #include "nnue_architecture.h"
+#include "nnue_common.h"
 #include "nnue_feature_transformer.h"
 #include "nnue_misc.h"
 
@@ -55,10 +55,20 @@ class Network {
     Network& operator=(const Network& other) = default;
     Network& operator=(Network&& other)      = default;
 
+    static void export_embedded(const std::optional<std::filesystem::path>& filename);
+
+    // Whether the default network is embedded in the executable
+    static constexpr bool has_embedded() noexcept {
+#if defined(UNIVERSAL_BINARY) || (!defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF))
+        return true;
+#else
+        return false;
+#endif
+    }
+
     void load(const std::filesystem::path& rootDirectory,
               std::filesystem::path        evalfilePath,
               EvalFile&                    evalFile);
-    bool save(const EvalFile& evalFile, const std::optional<std::filesystem::path>& filename) const;
 
     usize get_content_hash() const;
 
@@ -81,26 +91,30 @@ class Network {
    private:
     void initialize();
 
-    bool                       save(std::ostream&, const std::string&) const;
-    std::optional<std::string> load(std::istream&);
+    bool load(std::istream&);
 
-    bool read_header(std::istream&, u32*, std::string*) const;
-    bool write_header(std::ostream&, u32, const std::string&) const;
+    bool read_header(std::istream&, u32*) const;
 
-    bool read_parameters(std::istream&, std::string&);
-    bool write_parameters(std::ostream&, const std::string&) const;
+    bool read_parameters(std::istream&);
+
+    int layer_stack(const Position& pos) const;
 
     // Input feature converter
     FeatureTransformer featureTransformer;
 
     // Evaluation function
     NetworkArchitecture network[LayerStacks];
+    u16                 layerStackFallback[RawLayerStacks];
+    u16                 layerStackIndex[RawLayerStacks];
+    IndexType           storedLayerStacks = 0;
 
     bool initialized = false;
 
+    static constexpr u32 LayerStackTableHash = 0x5A7AB1E5u;
+
     // Hash value of evaluation function structure
-    static constexpr u32 hash =
-      FeatureTransformer::get_hash_value() ^ NetworkArchitecture::get_hash_value();
+    static constexpr u32 hash = FeatureTransformer::get_hash_value()
+                              ^ NetworkArchitecture::get_hash_value() ^ LayerStackTableHash;
 
     friend struct AccumulatorCaches;
 };

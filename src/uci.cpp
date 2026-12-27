@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <initializer_list>
 #include <iterator>
 #include <optional>
 #include <sstream>
@@ -60,12 +61,8 @@ overload(Ts...) -> overload<Ts...>;
 void UCIEngine::print_info_string(std::string_view str) {
     sync_cout_start();
     for (auto& line : split(str, "\n"))
-    {
         if (!is_whitespace(line))
-        {
             std::cout << "info string " << line << '\n';
-        }
-    }
     sync_cout_end();
 }
 
@@ -153,9 +150,7 @@ void UCIEngine::loop() {
         else if (token == "flip")
         {
             if (auto err = engine.flip())
-            {
                 terminate_on_critical_error(err->what());
-            }
         }
         else if (token == "bench")
             bench(is);
@@ -172,8 +167,12 @@ void UCIEngine::loop() {
             std::optional<std::filesystem::path> file;
             std::string                          filename;
 
-            if (is >> filename)
+            // Read the rest of the line, the path can contain spaces
+            if (std::getline(is >> std::ws, filename))
+            {
+                filename.erase(filename.find_last_not_of(" \t\r") + 1);
                 file = path_from_utf8(filename);
+            }
 
             engine.save_network(file);
         }
@@ -236,6 +235,11 @@ Search::LimitsType UCIEngine::parse_limits(std::istream& is) {
         if (is.fail())
             terminate_on_critical_error("Invalid argument for '" + token + "'");
     }
+
+    // Sanitize negative time values, zero for stm means no TM
+    for (auto* t : {&limits.time[WHITE], &limits.time[BLACK], &limits.movetime})
+        if (*t < 0)
+            *t = 1;
 
     return limits;
 }
@@ -366,9 +370,7 @@ void UCIEngine::benchmark(std::istream& args) {
         else if (token == "position")
             position(is);
         else if (token == "ucinewgame")
-        {
             engine.search_clear();  // search_clear may take a while
-        }
 
         if (cnt > NUM_WARMUP_POSITIONS)
             break;
@@ -436,9 +438,7 @@ void UCIEngine::benchmark(std::istream& args) {
         else if (token == "position")
             position(is);
         else if (token == "ucinewgame")
-        {
             engine.search_clear();  // search_clear may take a while
-        }
     }
 
     // Ensure positivity to avoid a 'divide by zero'
@@ -485,9 +485,14 @@ void UCIEngine::benchmark(std::istream& args) {
     init_search_update_listeners();
 }
 
-void UCIEngine::setoption(std::istringstream& is) {
+void UCIEngine::apply_idle(const std::function<void()>& mutate) {
+    engine.stop();
     engine.wait_for_search_finished();
-    engine.get_options().setoption(is);
+    mutate();
+}
+
+void UCIEngine::setoption(std::istringstream& is) {
+    apply_idle([&] { engine.get_options().setoption(is); });
 }
 
 u64 UCIEngine::perft(const Search::LimitsType& limits) {
@@ -519,15 +524,11 @@ void UCIEngine::position(std::istringstream& is) {
     std::vector<std::string> moves;
 
     while (is >> token)
-    {
         moves.push_back(token);
-    }
 
     auto err = engine.set_position(fen, moves);
     if (err.has_value())
-    {
         terminate_on_critical_error(err->what());
-    }
 }
 
 namespace {
@@ -549,8 +550,8 @@ WinRateParams win_rate_params(const Position& pos) {
     constexpr double as[] = {-142.72052667, 372.35176398, -340.71073572, 415.23490212};
     constexpr double bs[] = {5.93832785, 15.61267078, -30.57816876, 69.63866711};
 
-    double a = (((as[0] * m + as[1]) * m + as[2]) * m) + as[3];
-    double b = (((bs[0] * m + bs[1]) * m + bs[2]) * m) + bs[3];
+    double a = ((as[0] * m + as[1]) * m + as[2]) * m + as[3];
+    double b = ((bs[0] * m + bs[1]) * m + bs[2]) * m + bs[3];
 
     return {a, b};
 }
@@ -651,7 +652,7 @@ std::string UCIEngine::to_lower(std::string str) {
 Move UCIEngine::to_move(const Position& pos, std::string str) {
     str = to_lower(str);
 
-    for (const auto& m : MoveList<LEGAL>(pos))
+    for (const auto& m : MoveList<ALL>(pos))
         if (str == move(m, pos.is_chess960()))
             return m;
 

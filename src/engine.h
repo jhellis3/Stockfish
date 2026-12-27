@@ -32,6 +32,7 @@
 
 #include "misc.h"
 #include "history.h"
+#include "memory.h"
 #include "nnue/network.h"
 #include "nnue/nnue_misc.h"
 #include "numa.h"
@@ -72,7 +73,7 @@ class Engine {
     void stop();
 
     // blocking call to wait for search to finish
-    void wait_for_search_finished();
+    void wait_for_search_finished() const;
     // set a new position, moves are in UCI format
     std::optional<PositionSetError> set_position(const std::string&              fen,
                                                  const std::vector<std::string>& moves);
@@ -94,9 +95,9 @@ class Engine {
 
     // network related
 
-    void                                 verify_network() const;
-    std::unique_ptr<Eval::NNUE::Network> get_default_network();
-    void                                 load_network(const std::filesystem::path& file);
+    void                              verify_network() const;
+    LargePagePtr<Eval::NNUE::Network> get_default_network();
+    void                              load_network(const std::filesystem::path& file);
     void save_network(const std::optional<std::filesystem::path>& file);
 
     // utility functions
@@ -118,18 +119,20 @@ class Engine {
     std::string                          thread_binding_information_as_string() const;
 
    private:
+    LazyNumaReplicatedSystemWide<Eval::NNUE::Network> load_default_network();
+
     const std::filesystem::path binaryDirectory;
 
     NumaReplicationContext numaContext;
 
-    Position     pos;
-    StateListPtr states;
+    Position pos;
 
     OptionsMap                                        options;
     ThreadPool                                        threads;
     TranspositionTable                                tt;
     Eval::NNUE::EvalFile                              networkFile;
     LazyNumaReplicatedSystemWide<Eval::NNUE::Network> network;
+    bool dirty;  // have histories and tt been modified since the last clear?
 
     Search::SearchManager::UpdateContext  updateContext;
     std::function<void(std::string_view)> onVerifyNetwork;

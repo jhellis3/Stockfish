@@ -29,6 +29,7 @@
 #include <type_traits>
 
 #include "../misc.h"
+#include "../types.h"
 
 #if defined(USE_AVX2)
     #include <immintrin.h>
@@ -57,15 +58,13 @@ namespace Stockfish::Eval::NNUE {
 
 using BiasType         = i16;
 using ThreatWeightType = i8;
-using WeightType       = i16;
-using PSQTWeightType   = i32;
+using WeightType       = i8;
 using IndexType        = u32;
 
 // Version of the evaluation file
 constexpr u32 Version = 0x6A448AFAu;
 
 // Constant used in evaluation value calculation
-constexpr int OutputScale     = 16;
 constexpr int WeightScaleBits = 6;
 constexpr int FtMaxVal        = 255;
 constexpr int HiddenOneVal    = 128;
@@ -73,30 +72,36 @@ constexpr int HiddenOneVal    = 128;
 // Size of cache line (in bytes)
 constexpr usize CacheLineSize = 64;
 
-constexpr char  Leb128MagicString[]   = "COMPRESSED_LEB128";
-constexpr usize Leb128MagicStringSize = sizeof(Leb128MagicString) - 1;
+// clang-format off
+// Orient a square according to perspective
+// Reflect kings on files a..d, so that it lands on e..h
+alignas(CacheLineSize) inline constexpr u8 OrientTBL[SQUARE_NB] = {
+    SQ_H1, SQ_H1, SQ_H1, SQ_H1, SQ_A1, SQ_A1, SQ_A1, SQ_A1,
+    SQ_H1, SQ_H1, SQ_H1, SQ_H1, SQ_A1, SQ_A1, SQ_A1, SQ_A1,
+    SQ_H1, SQ_H1, SQ_H1, SQ_H1, SQ_A1, SQ_A1, SQ_A1, SQ_A1,
+    SQ_H1, SQ_H1, SQ_H1, SQ_H1, SQ_A1, SQ_A1, SQ_A1, SQ_A1,
+    SQ_H1, SQ_H1, SQ_H1, SQ_H1, SQ_A1, SQ_A1, SQ_A1, SQ_A1,
+    SQ_H1, SQ_H1, SQ_H1, SQ_H1, SQ_A1, SQ_A1, SQ_A1, SQ_A1,
+    SQ_H1, SQ_H1, SQ_H1, SQ_H1, SQ_A1, SQ_A1, SQ_A1, SQ_A1,
+    SQ_H1, SQ_H1, SQ_H1, SQ_H1, SQ_A1, SQ_A1, SQ_A1, SQ_A1,
+};
+// clang-format on
 
-// SIMD width (in bytes)
-#if defined(USE_AVX2)
-constexpr usize SimdWidth = 32;
-
-#elif defined(USE_LASX)
-constexpr usize SimdWidth = 32;
-
-#elif defined(USE_SSE2)
-constexpr usize SimdWidth = 16;
-
-#elif defined(USE_NEON)
-constexpr usize SimdWidth = 16;
-
-#elif defined(USE_LSX)
-constexpr usize SimdWidth = 16;
-#endif
 
 constexpr usize MaxSimdWidth = 32;
 
 // Type of input feature after conversion
 using TransformedFeatureType = u8;
+
+// Start loading a row of feature weights as soon as its index is known. The rows are
+// spread over tables that don't fit in the caches, so the hardware prefetcher can't
+// predict where a row starts, but it follows once the first lines are requested.
+inline void prefetch_row(const i8* weights, IndexType index, IndexType rowSize) {
+    // The index can be out of range, so don't form a pointer into the array
+    const auto row = reinterpret_cast<std::uintptr_t>(weights) + std::uintptr_t(index) * rowSize;
+    for (usize line = 0; line < 4; ++line)
+        prefetch(reinterpret_cast<const void*>(row + line * CacheLineSize));
+}
 
 // Round n up to be a multiple of base
 template<typename IntType>
@@ -130,37 +135,6 @@ inline IntType read_little_endian(std::istream& stream) {
 }
 
 
-// Utility to write an integer (signed or unsigned, any size)
-// to a stream in little-endian order. We swap the byte order before the write if
-// necessary to always write in little-endian order, independently of the byte
-// ordering of the compiling machine.
-template<typename IntType>
-inline void write_little_endian(std::ostream& stream, IntType value) {
-
-    if (IsLittleEndian)
-        stream.write(reinterpret_cast<const char*>(&value), sizeof(IntType));
-    else
-    {
-        u8                            u[sizeof(IntType)];
-        std::make_unsigned_t<IntType> v = value;
-
-        usize i = 0;
-        // if constexpr to silence the warning about shift by 8
-        if constexpr (sizeof(IntType) > 1)
-        {
-            for (; i + 1 < sizeof(IntType); ++i)
-            {
-                u[i] = u8(v);
-                v >>= 8;
-            }
-        }
-        u[i] = u8(v);
-
-        stream.write(reinterpret_cast<char*>(u), sizeof(IntType));
-    }
-}
-
-
 // Read integers in bulk from a little-endian stream.
 // This reads N integers from stream s and puts them in array out.
 template<typename IntType>
@@ -172,180 +146,6 @@ inline void read_little_endian(std::istream& stream, IntType* out, usize count) 
             out[i] = read_little_endian<IntType>(stream);
 }
 
-
-// Write integers in bulk to a little-endian stream.
-// This takes N integers from array values and writes them on stream s.
-template<typename IntType>
-inline void write_little_endian(std::ostream& stream, const IntType* values, usize count) {
-    if (IsLittleEndian)
-        stream.write(reinterpret_cast<const char*>(values), sizeof(IntType) * count);
-    else
-        for (usize i = 0; i < count; ++i)
-            write_little_endian<IntType>(stream, values[i]);
-}
-
-// Read N signed integers from the stream s, putting them in the array out.
-// The stream is assumed to be compressed using the signed LEB128 format.
-// See https://en.wikipedia.org/wiki/LEB128 for a description of the compression scheme.
-template<typename BufType, typename IntType>
-inline void read_leb_128_detail(std::istream& stream,
-                                IntType*      out,
-                                usize         Count,
-                                u32&          bytes_left,
-                                BufType&      buf,
-                                u32&          buf_pos,
-                                u32&          buf_end) {
-
-    static_assert(std::is_signed_v<IntType>, "Not implemented for unsigned types");
-    static_assert(sizeof(IntType) <= 4, "Not implemented for types larger than 32 bit");
-
-    u32   result = 0;
-    usize shift = 0, i = 0;
-    while (i < Count)
-    {
-        if (buf_pos == buf_end)
-        {
-            stream.read(reinterpret_cast<char*>(buf.data()),
-                        std::min(usize(bytes_left), buf.size()));
-            buf_pos = 0;
-            buf_end = u32(stream.gcount());
-
-            if (buf_end == 0)
-            {
-                stream.setstate(std::ios::failbit);
-                return;
-            }
-        }
-
-        u8 byte = buf[buf_pos++];
-        --bytes_left;
-        result |= u32(byte & 0x7f) << (shift % 32);
-        shift += 7;
-
-        if ((byte & 0x80) == 0)
-        {
-            out[i++] = IntType(
-              (shift >= 32 || (byte & 0x40) == 0) ? result : result | ~((u32(1) << shift) - 1));
-            result = 0;
-            shift  = 0;
-        }
-    }
-}
-
-template<typename... Arrays>
-inline void read_leb_128(std::istream& stream, Arrays&... outs) {
-    // Check the presence of our LEB128 magic string
-    char leb128MagicString[Leb128MagicStringSize];
-    stream.read(leb128MagicString, Leb128MagicStringSize);
-    if (stream.gcount() != Leb128MagicStringSize
-        || strncmp(Leb128MagicString, leb128MagicString, Leb128MagicStringSize) != 0)
-    {
-        stream.setstate(std::ios::failbit);
-        return;
-    }
-
-    auto                 bytes_left = read_little_endian<u32>(stream);
-    std::array<u8, 8192> buf;
-    u32                  buf_pos = 0, buf_end = 0;
-
-    (read_leb_128_detail(stream, outs.data(), outs.size(), bytes_left, buf, buf_pos, buf_end), ...);
-
-    if (bytes_left != 0)
-        stream.setstate(std::ios::failbit);
-}
-
-
-template<typename IntType>
-inline void read_leb_128(std::istream& stream, IntType* out, usize expected) {
-    // Check the presence of our LEB128 magic string
-    char leb128MagicString[Leb128MagicStringSize];
-    stream.read(leb128MagicString, Leb128MagicStringSize);
-    if (stream.gcount() != Leb128MagicStringSize
-        || strncmp(Leb128MagicString, leb128MagicString, Leb128MagicStringSize) != 0)
-    {
-        stream.setstate(std::ios::failbit);
-        return;
-    }
-
-    auto                 bytes_left = read_little_endian<u32>(stream);
-    std::array<u8, 8192> buf;
-    u32                  buf_pos = 0, buf_end = 0;
-
-    read_leb_128_detail(stream, out, expected, bytes_left, buf, buf_pos, buf_end);
-
-    if (bytes_left != 0)
-        stream.setstate(std::ios::failbit);
-}
-
-
-// Write signed integers to a stream with LEB128 compression.
-// This takes N integers from array values, compresses them with
-// the LEB128 algorithm and writes the result on the stream s.
-// See https://en.wikipedia.org/wiki/LEB128 for a description of the compression scheme.
-template<typename IntType>
-inline void write_leb_128(std::ostream& stream, const IntType* values, usize Count) {
-
-    // Write our LEB128 magic string
-    stream.write(Leb128MagicString, Leb128MagicStringSize);
-
-    static_assert(std::is_signed_v<IntType>, "Not implemented for unsigned types");
-
-    u32 byte_count = 0;
-    for (usize i = 0; i < Count; ++i)
-    {
-        IntType value = values[i];
-        u8      byte;
-        do
-        {
-            byte = value & 0x7f;
-            value >>= 7;
-            ++byte_count;
-        } while ((byte & 0x40) == 0 ? value != 0 : value != -1);
-    }
-
-    write_little_endian(stream, byte_count);
-
-    const u32 BUF_SIZE = 4096;
-    u8        buf[BUF_SIZE];
-    u32       buf_pos = 0;
-
-    auto flush = [&]() {
-        if (buf_pos > 0)
-        {
-            stream.write(reinterpret_cast<char*>(buf), buf_pos);
-            buf_pos = 0;
-        }
-    };
-
-    auto write = [&](u8 b) {
-        buf[buf_pos++] = b;
-        if (buf_pos == BUF_SIZE)
-            flush();
-    };
-
-    for (usize i = 0; i < Count; ++i)
-    {
-        IntType value = values[i];
-        while (true)
-        {
-            u8 byte = value & 0x7f;
-            value >>= 7;
-            if ((byte & 0x40) == 0 ? value == 0 : value == -1)
-            {
-                write(byte);
-                break;
-            }
-            write(byte | 0x80);
-        }
-    }
-
-    flush();
-}
-
-template<typename IntType, usize Count>
-inline void write_leb_128(std::ostream& stream, const std::array<IntType, Count>& values) {
-    write_leb_128(stream, values.data(), Count);
-}
 
 }  // namespace Stockfish::Eval::NNUE
 

@@ -21,9 +21,8 @@
 
 #include <array>
 #include <cassert>
-#include <deque>
+#include <cstddef>
 #include <iosfwd>
-#include <memory>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -31,11 +30,11 @@
 
 #include "attacks.h"
 #include "bitboard.h"
+#include "misc.h"
 #include "types.h"
 
 namespace Stockfish {
 
-class TranspositionTable;
 struct SharedHistories;
 
 // StateInfo struct stores information needed to restore a Position object to
@@ -52,26 +51,20 @@ struct StateInfo {
     Value  nonPawnMaterial[COLOR_NB];
     int    castlingRights;
     int    rule50;
-    int    pliesFromNull;
+    u16    repWindow;
     Square epSquare;
 
     // Not copied when making a move (will be recomputed anyhow)
-    Key        key;
-    Bitboard   checkersBB;
-    StateInfo* previous;
-    Bitboard   blockersForKing[COLOR_NB];
-    Bitboard   pinners[COLOR_NB];
-    Bitboard   checkSquares[PIECE_TYPE_NB];
-    Piece      capturedPiece;
-    int        repetition;
+    Key                key;
+    Bitboard           checkersBB;
+    Bitboard           blockersForKing[COLOR_NB];
+    Bitboard           pinners[COLOR_NB];
+    Bitboard           checkSquares[PIECE_TYPE_NB];
+    Bitboard           threats[PIECE_TYPE_NB];
+    Piece              capturedPiece;
+    int                repetition;
+    std::array<u8, 32> piecePlacement;
 };
-
-
-// A list to keep track of the position states along the setup moves (from the
-// start position to the position just before the search starts). Needed by
-// 'draw by repetition' detection. Use a std::deque because pointers to
-// elements are not invalidated upon list resizing.
-using StateListPtr = std::unique_ptr<std::deque<StateInfo>>;
 
 // This error should be used whenever a position is suspected to be unsupported
 // by the engine. In particular positions that may cause hard errors like segmentation fault.
@@ -85,15 +78,13 @@ struct PositionSetError: std::runtime_error {
 // traversing the search tree.
 class Position {
    public:
-    static void init();
-
     Position()                           = default;
     Position(const Position&)            = delete;
     Position& operator=(const Position&) = delete;
 
     // FEN string input/output
-    std::optional<PositionSetError> set(const std::string& fenStr, bool isChess960, StateInfo* si);
-    std::optional<PositionSetError> set(const std::string& code, Color c, StateInfo* si);
+    std::optional<PositionSetError> set(const std::string& fenStr, bool isChess960);
+    std::optional<PositionSetError> set(const std::string& code, Color c);
     std::string                     fen() const;
 
     // Position representation
@@ -128,14 +119,12 @@ class Position {
     // Attacks to/from a given square
     Bitboard attackers_to(Square s) const;
     Bitboard attackers_to(Square s, Bitboard occupied) const;
-    bool     attackers_to_exist(Square s, Bitboard occupied, Color c) const;
     void     update_slider_blockers(Color c) const;
-    template<PieceType Pt>
-    Bitboard attacks_by(Color c) const;
+    Bitboard xattacks_by(PieceType pt, Color c, Bitboard occupied) const;
+    Bitboard threats_by(PieceType pt) const;
 
     // Properties of moves
     bool  legal(Move m) const;
-    bool  pseudo_legal(const Move m) const;
     bool  capture(Move m) const;
     bool  capture_stage(Move m) const;
     bool  gives_check(Move m) const;
@@ -143,15 +132,11 @@ class Position {
     Piece captured_piece() const;
 
     // Doing and undoing moves
-    void do_move(Move m, StateInfo& newSt, const TranspositionTable* tt);
-    void do_move(Move                      m,
-                 StateInfo&                newSt,
-                 bool                      givesCheck,
-                 Dirties&                  dirties,
-                 const TranspositionTable* tt,
-                 const SharedHistories*    worker);
+    void do_move(Move m);
+    void
+    do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHistories* worker = nullptr);
     void undo_move(Move m);
-    void do_null_move(StateInfo& newSt);
+    void do_null_move();
     void undo_null_move();
 
     // Static Exchange Evaluation
@@ -177,6 +162,7 @@ class Position {
     int   rule50_count() const;
     Value non_pawn_material(Color c) const;
     Value non_pawn_material() const;
+    int   rep_window() const;
     bool  dtz_is_dtm() const;  // Pawnless && (3-men || 4-men-minors-only)
 
     // Position consistency check, for debugging
@@ -184,7 +170,7 @@ class Position {
     bool                            material_key_is_ok() const;
     std::optional<PositionSetError> flip();
 
-    StateInfo* state() const;
+    void copy_state_infos(const Position& other);
 
     void put_piece(Piece pc, Square s, DirtyThreats* const dts = nullptr);
     void remove_piece(Square s, DirtyThreats* const dts = nullptr);
@@ -195,15 +181,15 @@ class Position {
     void set_castling_right(Color c, Square rfrom);
     Key  compute_material_key() const;
     void set_state() const;
-    void set_check_info() const;
+    void set_extra_bitboards() const;
+    void compute_threats() const;
 
     // Other helpers
-    template<bool ComputeRay = true>
+    template<bool PutPiece, bool ComputeRay = true, class NoRaysContaining = std::nullptr_t>
     void update_piece_threats(Piece               pc,
-                              bool                putPiece,
                               Square              s,
                               DirtyThreats* const dts,
-                              Bitboard            noRaysContaining = -1ULL) const;
+                              NoRaysContaining    noRaysContaining = nullptr) const;
     void move_piece(Square from, Square to, DirtyThreats* const dts = nullptr);
     template<bool Do>
     void do_castling(Color               us,
@@ -223,11 +209,13 @@ class Position {
     int        castlingRightsMask[SQUARE_NB];
     Square     castlingRookSquare[CASTLING_RIGHT_NB];
     Bitboard   castlingPath[CASTLING_RIGHT_NB];
-    StateInfo* st;
     int        gamePly;
     Color      sideToMove;
     bool       chess960;
     Dirties    scratchDirties;
+    u16        stateIdx;
+    StateInfo* st;
+    StateInfo  stateInfos[MAX_HIST];
 };
 
 std::ostream& operator<<(std::ostream& os, const Position& pos);
@@ -291,20 +279,26 @@ inline Square Position::castling_rook_square(CastlingRights cr) const {
 
 inline Bitboard Position::attackers_to(Square s) const { return attackers_to(s, pieces()); }
 
-template<PieceType Pt>
-inline Bitboard Position::attacks_by(Color c) const {
+// includes X-ray attacks through the king of color ~c
+inline Bitboard Position::xattacks_by(PieceType pt, Color c, Bitboard occupied) const {
 
-    if constexpr (Pt == PAWN)
+    if (pt == PAWN)
         return c == WHITE ? pawn_attacks_bb<WHITE>(pieces(WHITE, PAWN))
                           : pawn_attacks_bb<BLACK>(pieces(BLACK, PAWN));
     else
     {
         Bitboard threats   = 0;
-        Bitboard attackers = pieces(c, Pt);
+        Bitboard attackers = pieces(c, pt);
         while (attackers)
-            threats |= Attacks::attacks_bb(Pt, pop_lsb(attackers), pieces());
+            threats |= Attacks::attacks_bb(pt, pop_lsb(attackers), occupied);
         return threats;
     }
+}
+
+inline Bitboard Position::threats_by(PieceType pt) const {
+    if (!st->threats[ALL_PIECES])
+        compute_threats();
+    return st->threats[pt];
 }
 
 inline Bitboard Position::checkers() const { return st->checkersBB; }
@@ -316,18 +310,20 @@ inline Bitboard Position::pinners(Color c) const { return st->pinners[c]; }
 inline Bitboard Position::check_squares(PieceType pt) const { return st->checkSquares[pt]; }
 
 inline Key Position::key() const {
-  return st->rule50 < 101 ? st->key : st->key ^ make_key(101);
+  return st->rule50 < 97 ? st->key : st->key ^ make_key(97); //keys above 97 can't be used for a transposition without exceeding 50mr
 }
 
-inline Key Position::pawn_key() const { return st->pawnKey; }
+inline Key Position::pawn_key() const { return st->pawnKey ^ sideToMove; }
 
 inline Key Position::material_key() const { return st->materialKey; }
 
-inline Key Position::minor_piece_key() const { return st->minorPieceKey; }
+inline Key Position::minor_piece_key() const { return st->minorPieceKey ^ sideToMove; }
 
-inline Key Position::non_pawn_key(Color c) const { return st->nonPawnKey[c]; }
+inline Key Position::non_pawn_key(Color c) const { return st->nonPawnKey[c] ^ sideToMove; }
 
 inline Value Position::non_pawn_material(Color c) const { return st->nonPawnMaterial[c]; }
+
+inline int Position::rep_window() const { return st->repWindow; }
 
 inline Value Position::non_pawn_material() const {
     return non_pawn_material(WHITE) + non_pawn_material(BLACK);
@@ -382,14 +378,14 @@ inline void Position::put_piece(Piece pc, Square s, DirtyThreats* const dts) {
     pieceCount[make_piece(color_of(pc), ALL_PIECES)]++;
 
     if (dts)
-        update_piece_threats(pc, true, s, dts);
+        update_piece_threats<true>(pc, s, dts);
 }
 
 inline void Position::remove_piece(Square s, DirtyThreats* const dts) {
     Piece pc = board[s];
 
     if (dts)
-        update_piece_threats(pc, false, s, dts);
+        update_piece_threats<false>(pc, s, dts);
 
     byTypeBB[ALL_PIECES] ^= s;
     byTypeBB[type_of(pc)] ^= s;
@@ -399,12 +395,32 @@ inline void Position::remove_piece(Square s, DirtyThreats* const dts) {
     pieceCount[make_piece(color_of(pc), ALL_PIECES)]--;
 }
 
+#ifdef USE_AVX512ICL
+void update_piece_threats_on_move(
+  std::array<Piece, SQUARE_NB>& board, Piece pc, Square from, Square to, DirtyThreats* const dts);
+#endif
+
 inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts) {
+#ifdef USE_AVX512ICL
+    if (dts)
+    {
+        Piece    pc     = board[from];
+        Bitboard fromTo = from | to;
+
+        byTypeBB[ALL_PIECES] ^= fromTo;
+        byTypeBB[type_of(pc)] ^= fromTo;
+        byColorBB[color_of(pc)] ^= fromTo;
+
+        update_piece_threats_on_move(board, pc, from, to, dts);
+        return;
+    }
+#endif
+
     Piece    pc     = board[from];
     Bitboard fromTo = from | to;
 
     if (dts)
-        update_piece_threats(pc, false, from, dts, fromTo);
+        update_piece_threats<false>(pc, from, dts, to);
 
     byTypeBB[ALL_PIECES] ^= fromTo;
     byTypeBB[type_of(pc)] ^= fromTo;
@@ -413,30 +429,52 @@ inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts
     board[to]   = pc;
 
     if (dts)
-        update_piece_threats(pc, true, to, dts, fromTo);
+        update_piece_threats<true>(pc, to, dts, from);
 }
 
+#ifdef USE_AVX512ICL
+void update_piece_threats_on_mutate(
+  std::array<Piece, SQUARE_NB>& board, Piece oldPc, Piece pc, Square s, DirtyThreats* const dts);
+#endif
+
 inline void Position::swap_piece(Square s, Piece pc, DirtyThreats* const dts) {
+#ifdef USE_AVX512ICL
+    if (dts)
+    {
+        Piece old = board[s];
+
+        byTypeBB[type_of(old)] ^= s;
+        byColorBB[color_of(old)] ^= s;
+        byTypeBB[type_of(pc)] ^= s;
+        byColorBB[color_of(pc)] ^= s;
+
+        pieceCount[old]--;
+        pieceCount[make_piece(color_of(old), ALL_PIECES)]--;
+        pieceCount[pc]++;
+        pieceCount[make_piece(color_of(pc), ALL_PIECES)]++;
+
+        update_piece_threats_on_mutate(board, old, pc, s, dts);
+        return;
+    }
+#endif
+
     Piece old = board[s];
 
     remove_piece(s);
 
     if (dts)
-        update_piece_threats<false>(old, false, s, dts);
+        update_piece_threats<false, false>(old, s, dts);
 
     put_piece(pc, s);
 
     if (dts)
-        update_piece_threats<false>(pc, true, s, dts);
+        update_piece_threats<true, false>(pc, s, dts);
 }
 
-inline void Position::do_move(Move m, StateInfo& newSt, const TranspositionTable* tt = nullptr) {
+inline void Position::do_move(Move m) {
     new (&scratchDirties.dirtyThreats) DirtyThreats;
-    new (&scratchDirties.dirtyPawnPairs) DirtyPawnPairs;
-    do_move(m, newSt, gives_check(m), scratchDirties, tt, nullptr);
+    do_move(m, gives_check(m), scratchDirties);
 }
-
-inline StateInfo* Position::state() const { return st; }
 
 }  // namespace Stockfish
 

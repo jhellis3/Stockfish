@@ -25,12 +25,10 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
-#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <new>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -188,7 +186,6 @@ class SharedMemoryBackend {
    public:
     enum class Status {
         Success,
-        LargePageAllocationError,
         FileMappingError,
         MapViewError,
         MutexCreateError,
@@ -202,10 +199,11 @@ class SharedMemoryBackend {
     SharedMemoryBackend() :
         status(Status::NotInitialized) {}
 
-    SharedMemoryBackend(const std::string& shm_name, const T& value) :
+    template<typename InitFunc>
+    SharedMemoryBackend(const std::string& shm_name, InitFunc&& init) :
         status(Status::NotInitialized) {
 
-        initialize(shm_name, value);
+        initialize(shm_name, std::forward<InitFunc>(init));
     }
 
     bool is_valid() const { return status == Status::Success; }
@@ -215,8 +213,6 @@ class SharedMemoryBackend {
         {
         case Status::Success :
             return std::nullopt;
-        case Status::LargePageAllocationError :
-            return "Failed to allocate large page memory";
         case Status::FileMappingError :
             return "Failed to create file mapping: " + last_error_message;
         case Status::MapViewError :
@@ -274,7 +270,8 @@ class SharedMemoryBackend {
     }
 
    private:
-    void initialize(const std::string& shm_name, const T& value) {
+    template<typename InitFunc>
+    void initialize(const std::string& shm_name, InitFunc&& init) {
         const usize total_size = sizeof(T) + sizeof(IS_INITIALIZED_VALUE);
 
         // Try allocating with large pages first.
@@ -318,7 +315,7 @@ class SharedMemoryBackend {
             const DWORD err    = GetLastError();
             last_error_message = GetLastErrorAsString(err);
             status             = Status::MapViewError;
-            cleanup_partial();
+            cleanup();
             return;
         }
 
@@ -330,18 +327,20 @@ class SharedMemoryBackend {
             const DWORD err    = GetLastError();
             last_error_message = GetLastErrorAsString(err);
             status             = Status::MutexCreateError;
-            cleanup_partial();
+            cleanup();
             return;
         }
 
         DWORD wait_result = WaitForSingleObject(hMutex, INFINITE);
-        if (wait_result != WAIT_OBJECT_0)
+        // WAIT_ABANDONED also grants ownership. In that case the initialization
+        // flag below determines whether the previous owner completed its work.
+        if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED)
         {
             const DWORD err    = GetLastError();
             last_error_message = GetLastErrorAsString(err);
             status             = Status::MutexWaitError;
             CloseHandle(hMutex);
-            cleanup_partial();
+            cleanup();
             return;
         }
 
@@ -350,12 +349,11 @@ class SharedMemoryBackend {
           std::launder(reinterpret_cast<DWORD*>(reinterpret_cast<char*>(pMap) + sizeof(T)));
         T* object = std::launder(reinterpret_cast<T*>(pMap));
 
-        if (*is_initialized != IS_INITIALIZED_VALUE)
-        {
-            // First time initialization, message for debug purposes
-            new (object) T{value};
+        // First time initialization, unless another process has done it already
+        if (*is_initialized != IS_INITIALIZED_VALUE && init(object))
             *is_initialized = IS_INITIALIZED_VALUE;
-        }
+
+        const bool initialized = *is_initialized == IS_INITIALIZED_VALUE;
 
         BOOL release_result = ReleaseMutex(hMutex);
         CloseHandle(hMutex);
@@ -365,24 +363,17 @@ class SharedMemoryBackend {
             const DWORD err    = GetLastError();
             last_error_message = GetLastErrorAsString(err);
             status             = Status::MutexReleaseError;
-            cleanup_partial();
+            cleanup();
+            return;
+        }
+
+        if (!initialized)
+        {
+            cleanup();
             return;
         }
 
         status = Status::Success;
-    }
-
-    void cleanup_partial() {
-        if (pMap != nullptr)
-        {
-            UnmapViewOfFile(pMap);
-            pMap = nullptr;
-        }
-        if (hMapFile)
-        {
-            CloseHandle(hMapFile);
-            hMapFile = 0;
-        }
     }
 
     void cleanup() {
@@ -411,8 +402,9 @@ class SharedMemoryBackend {
    public:
     SharedMemoryBackend() = default;
 
-    SharedMemoryBackend(const std::string& shm_name, const T& value) :
-        shm1(shm::create_shared<T>(shm_name, value)) {}
+    template<typename InitFunc>
+    SharedMemoryBackend(const std::string& shm_name, InitFunc&& init) :
+        shm1(shm::create_shared<T>(shm_name, std::forward<InitFunc>(init))) {}
 
     void* get() const {
         const T* ptr = &shm1->get();
@@ -453,8 +445,8 @@ class SharedMemoryBackend {
    public:
     SharedMemoryBackend() = default;
 
-    SharedMemoryBackend([[maybe_unused]] const std::string& shm_name,
-                        [[maybe_unused]] const T&           value) {}
+    template<typename InitFunc>
+    SharedMemoryBackend(const std::string&, InitFunc&&) {}
 
     void* get() const { return nullptr; }
 
@@ -473,8 +465,17 @@ template<typename T>
 struct SharedMemoryBackendFallback {
     SharedMemoryBackendFallback() = default;
 
-    SharedMemoryBackendFallback(const std::string&, const T& value) :
-        fallback_object(make_unique_large_page<T>(value)) {}
+    template<typename InitFunc>
+    SharedMemoryBackendFallback(const std::string&, InitFunc&& init) {
+        void* mem = aligned_large_pages_alloc(sizeof(T));
+        if (mem == nullptr)
+            report_failed_allocation(sizeof(T));
+
+        if (init(static_cast<T*>(mem)))
+            fallback_object.reset(static_cast<T*>(mem));
+        else
+            aligned_large_pages_free(mem);
+    }
 
     void* get() const { return fallback_object.get(); }
 
@@ -524,30 +525,27 @@ struct SystemWideSharedConstant {
 
     SystemWideSharedConstant() = default;
 
-
-    // Content is addressed by its hash. An additional discriminator can be added to account for differences
-    // that are not present in the content, for example NUMA node allocation.
-    SystemWideSharedConstant(const T& value, usize discriminator = 0) {
-        usize content_hash    = std::hash<T>{}(value);
+    // Content is addressed by an identifier, for example its hash. An additional discriminator can be added to
+    // account for differences that are not present in the content, for example NUMA node allocation.
+    // If no other process shares the content already, init is called to construct it in place, and returns
+    // whether it succeeded. If it did not, the constant is left empty.
+    template<typename InitFunc>
+    SystemWideSharedConstant(usize content_id, usize discriminator, InitFunc&& init) {
         usize executable_hash = hash_string(getExecutablePathHash());
 
         char buf[1024];
-        std::snprintf(buf, sizeof(buf), "Local\\sf_%zu$%zu$%zu", content_hash, executable_hash,
+        std::snprintf(buf, sizeof(buf), "Local\\sf_%zu$%zu$%zu", content_id, executable_hash,
                       discriminator);
         std::string shm_name = buf;
 
 #if defined(USE_UNIX_SHM)
-        // POSIX shared memory names must start with a slash
+        // POSIX shared memory names must start with a slash, hash ensures it is short enough everywhere.
         shm_name = "/sf_" + createHashString(shm_name);
 
-        // hash name and make sure it is not longer than SF_MAX_SEM_NAME_LEN
-        if (shm_name.size() > SF_MAX_SEM_NAME_LEN)
-        {
-            shm_name = shm_name.substr(0, SF_MAX_SEM_NAME_LEN - 1);
-        }
+        assert(shm_name.size() <= NAME_MAX);
 #endif
 
-        SharedMemoryBackend<T> shm_backend(shm_name, value);
+        SharedMemoryBackend<T> shm_backend(shm_name, init);
 
         if (shm_backend.is_valid())
         {
@@ -555,7 +553,7 @@ struct SystemWideSharedConstant {
         }
         else
         {
-            backend = SharedMemoryBackendFallback<T>(shm_name, value);
+            backend = SharedMemoryBackendFallback<T>(shm_name, init);
         }
     }
 
@@ -577,49 +575,33 @@ struct SystemWideSharedConstant {
     bool operator!=(std::nullptr_t) const noexcept { return get_ptr() != nullptr; }
 
     SystemWideSharedConstantAllocationStatus get_status() const {
-        return std::visit(
-          [](const auto& end) -> SystemWideSharedConstantAllocationStatus {
-              if constexpr (std::is_same_v<std::decay_t<decltype(end)>, std::monostate>)
-              {
-                  return SystemWideSharedConstantAllocationStatus::NoAllocation;
-              }
-              else
-              {
-                  return end.get_status();
-              }
-          },
-          backend);
+        return visit_backend([](const auto& end) { return end.get_status(); },
+                             []() -> SystemWideSharedConstantAllocationStatus {
+                                 return SystemWideSharedConstantAllocationStatus::NoAllocation;
+                             });
     }
 
     std::optional<std::string> get_error_message() const {
+        return visit_backend([](const auto& end) { return end.get_error_message(); },
+                             []() -> std::optional<std::string> { return std::nullopt; });
+    }
+
+   private:
+    template<typename F, typename G>
+    auto visit_backend(F&& f, G&& g) const {
         return std::visit(
-          [](const auto& end) -> std::optional<std::string> {
+          [&](const auto& end) {
               if constexpr (std::is_same_v<std::decay_t<decltype(end)>, std::monostate>)
-              {
-                  return std::nullopt;
-              }
+                  return g();
               else
-              {
-                  return end.get_error_message();
-              }
+                  return f(end);
           },
           backend);
     }
 
-   private:
-    auto get_ptr() const {
-        return std::visit(
-          [](const auto& end) -> void* {
-              if constexpr (std::is_same_v<std::decay_t<decltype(end)>, std::monostate>)
-              {
-                  return nullptr;
-              }
-              else
-              {
-                  return end.get();
-              }
-          },
-          backend);
+    void* get_ptr() const {
+        return visit_backend([](const auto& end) { return end.get(); },
+                             []() -> void* { return nullptr; });
     }
 
     std::variant<std::monostate, SharedMemoryBackend<T>, SharedMemoryBackendFallback<T>> backend;

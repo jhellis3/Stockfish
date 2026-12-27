@@ -35,13 +35,21 @@
 
 namespace Stockfish {
 
-static int simple_eval(const Position& pos) {
-    const Color c = pos.side_to_move();
-    return PawnValue * (pos.count<PAWN>(c) - pos.count<PAWN>(~c)) + pos.non_pawn_material(c)
-         - pos.non_pawn_material(~c);
-}
+// Applies material and rule50 scaling to the raw NNUE eval
+static Value scale_evaluation(Value nnue, int contempt, const Position& pos) {
+    int v = nnue;
 
-Value scale_evaluation(Value nnue, int contempt, const Position& pos);
+    // Scale the evaluation by total material
+    int material = 521 * pos.count<PAWN>() + pos.non_pawn_material();
+    v += i64(material) * v / 90649;
+
+    v += contempt;
+
+    // Guarantee that the evaluation does not hit the tablebase range
+    v = std::clamp(v, -VALUE_MAX_EVAL, VALUE_MAX_EVAL);
+
+    return v;
+}
 
 Value Eval::evaluate(const Eval::NNUE::Network&     network,
                      const Position&                pos,
@@ -52,34 +60,6 @@ Value Eval::evaluate(const Eval::NNUE::Network&     network,
     assert(!pos.checkers());
     Value nnue = network.evaluate(pos, accumulators, caches);
     return scale_evaluation(nnue, contempt, pos);
-}
-
-// Applies search-dependent scaling (optimism and rule50) to the raw NNUE eval
-Value scale_evaluation(Value nnue, int contempt, const Position& pos) {
-    Value se = simple_eval(pos);
-
-    // Normalize the raw evaluations to [-1024, 1024] to measure their correlation.
-    int se_norm   = (se * 1024) / (std::abs(se) + 1024);
-    int nnue_norm = (nnue * 1024) / (std::abs(nnue) + 1024);
-
-    // When NNUE and material agree (positive alignment), the position is straightforward;
-    // otherwise (negative alignment) it involves complex compensation. In a representative
-    // sample, alignment averages -1 or so, i.e. it is well-centered in [-2048, 2048].
-    int alignment = (se_norm * nnue_norm) / 512;
-
-    // When winning, we favor easy positions, and vice versa
-    int base_eval = nnue + (nnue * alignment) / 65536;
-
-    // Scale the combined evaluation by total material
-    int material = 521 * pos.count<PAWN>() + pos.non_pawn_material();
-    int v        = base_eval * i64(90649 + material) / 90649;
-
-    v += contempt;
-
-    // Guarantee that the evaluation does not hit the tablebase range
-    v = std::clamp(v, -VALUE_MAX_EVAL, VALUE_MAX_EVAL);
-
-    return v;
 }
 
 // Like evaluate(), but instead of returning a value, it returns

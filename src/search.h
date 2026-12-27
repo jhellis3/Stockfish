@@ -114,25 +114,26 @@ struct PVMoves {
 // shallower and deeper in the tree during the search. Each search thread has
 // its own array of Stack objects, indexed by the current ply.
 struct Stack {
-// minimize types?
-    PVMoves*                    pv;
-    PieceToHistory*             continuationHistory;
-    CorrectionHistory<PieceTo>* continuationCorrectionHistory;
-    int                         ply;
-    Move                        currentMove;
-    Move                        excludedMove;
-    Value                       staticEval;
-    int                         statScore;
-    int                         moveCount;
-    bool                        inCheck;
-    bool                        ttPv;
-    bool                        ttHit;
-    bool                        followPV;
-    bool                        secondaryLine;
-    bool                        mainLine;
-    int                         cutoffCnt;
-    int                         reduction;
-    int                         priorNMPFailHigh;
+    PVMoves*                  pv;
+    PieceToHistory*           continuationHistory;
+    PieceToCorrectionHistory* continuationCorrectionHistory;
+    CaptureHistoryEntry*      captureEntry;
+    int                       ply;
+    Move                      currentMove;
+    Move                      excludedMove;
+    Value                     staticEval;
+    int                       statScore;
+    int                       moveCount;
+    bool                      inCheck;
+    bool                      ttPv;
+    bool                      ttHit;
+    bool                      followPV;
+    bool                      secondaryLine;
+    bool                      mainLine;
+    int                       cutoffCnt;
+    int                       reduction;
+    int                       priorNMPFailHigh;
+    Value                     evalRecord;
 };
 
 
@@ -141,12 +142,16 @@ struct Stack {
 // fail low). Score is normally set at -VALUE_INFINITE for all non-pv moves.
 struct RootMove {
 
-    explicit RootMove(Move m) { pv.push_back(m); }
+    explicit RootMove(Move m) {
+        pv.push_back(m);
+        previousPV.push_back(m);
+    }
+    void
+    update_pv(Value value, Value alpha, Value beta, int selectiveDepth, const PVMoves& childPv);
+    void update_statistics(Value value, u64 nodesSearched);
     bool extract_ponder_from_tt(const TranspositionTable& tt, Position& pos);
     bool is_inexact() const { return inexactLower || inexactUpper; }
-    bool is_exact_loss() const {
-        return score != -VALUE_INFINITE && is_loss(score) && !is_inexact();
-    }
+    bool is_exact_loss() const { return is_loss(score) && !is_inexact(); }
     void unset_inexact() { inexactLower = inexactUpper = false; }
     bool operator==(const Move& m) const { return pv[0] == m; }
     // Sort in descending order
@@ -268,6 +273,8 @@ class SearchManager {
                    const TranspositionTable& tt,
                    Depth                     depth);
 
+    void clear();
+
     Stockfish::TimeManagement tm;
     double                    originalTimeAdjust;
     int                       callsCnt;
@@ -290,7 +297,6 @@ class Worker {
     Worker(
       SharedState&, std::unique_ptr<SearchManager>, usize, usize, usize, NumaReplicatedAccessToken);
 
-    // Called at instantiation to initialize reductions tables.
     // Reset histories, usually before a new game.
     void clear();
 
@@ -306,8 +312,8 @@ class Worker {
     ButterflyHistory mainHistory;
     LowPlyHistory    lowPlyHistory;
 
-    CapturePieceToHistory           captureHistory;
-    CorrectionHistory<Continuation> continuationCorrectionHistory;
+    CapturePieceToHistory         captureHistory;
+    ContinuationCorrectionHistory continuationCorrectionHistory;
 
     TTMoveHistory    ttMoveHistory;
     SharedHistories& sharedHistory;
@@ -315,11 +321,11 @@ class Worker {
 
    private:
     bool iterative_deepening();
+    void search_aspiration_window(Stack* ss, usize multiPV);
 
-    void do_move(Position& pos, const Move move, StateInfo& st, Stack* const ss);
     void
-    do_move(Position& pos, const Move move, StateInfo& st, const bool givesCheck, Stack* const ss);
-    void do_null_move(Position& pos, StateInfo& st, Stack* const ss);
+    do_move(Position& pos, const Move move, const bool givesCheck, const bool capture, Stack& ss);
+    void do_null_move(Position& pos, Stack* const ss);
     void undo_move(Position& pos, const Move move);
     void undo_null_move(Position& pos);
 
@@ -332,7 +338,7 @@ class Worker {
     template<NodeType nodeType>
     Value qsearch(Position& pos, Stack* ss, Value alpha, Value beta);
 
-    int reduction(bool i, Depth d, int mn, int delta) const;
+    int reduction(bool i, Depth d, int mn) const;
 
     // Pointer to the search manager, only allowed to be called by the main thread
     SearchManager* main_manager() const {
@@ -353,19 +359,15 @@ class Worker {
     bool               nmpGuard, nmpGuardV, nmpSide;
 
     Position  rootPos;
-    StateInfo rootState;
     RootMoves rootMoves;
     Depth     rootDepth;
-    Value     rootDelta;
+    Value     rootDelta; // review
     Value     pvValue;
 
     PVMoves lastIterationIdxPV;
 
     usize                     threadIdx, numaThreadIdx, numaTotal;
     NumaReplicatedAccessToken numaAccessToken;
-
-    // Reductions lookup table initialized at startup
-    std::array<int, MAX_PLY> reductions;  // [depth or moveNumber]
 
     // The main thread has a SearchManager, the others have a nullptr
     std::unique_ptr<SearchManager> manager;

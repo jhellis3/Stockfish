@@ -48,8 +48,6 @@
 #include <unistd.h>
 #include <limits.h>
 
-#define SF_MAX_SEM_NAME_LEN NAME_MAX
-
 #include "memory.h"
 #include "misc.h"
 #include "thread_native.h"
@@ -101,6 +99,13 @@ class SharedMemoryRegistry {
     }
 };
 
+// A process may own several SharedMemory instances for the same segment.
+// Give every server its own endpoint instead of relying on the PID alone.
+inline u64 next_socket_id() noexcept {
+    static std::atomic<u64> sequence{0};
+    return sequence.fetch_add(1, std::memory_order_relaxed);
+}
+
 }  // namespace detail
 
 
@@ -147,9 +152,7 @@ struct TempRoot {
             auto proposed = std::string("/tmp/stockfish-") + std::to_string(getuid());
 
             if (mkdir(proposed.c_str(), 0700) == 0)
-            {
                 return {{proposed}};
-            }
 
             if (errno == EEXIST)
             {
@@ -157,9 +160,7 @@ struct TempRoot {
                 struct stat st;
                 if (lstat(proposed.c_str(), &st) == 0 && S_ISDIR(st.st_mode)
                     && st.st_uid == getuid() && (st.st_mode & 07777) == 0700)
-                {
                     return {{proposed}};
-                }
             }
 
             return std::nullopt;
@@ -207,9 +208,8 @@ class SharedMemory {
     static_assert(!std::is_pointer_v<T>, "T cannot be a pointer type");
 
    private:
-    std::string name_;
-    void*       mapped_ptr_ = nullptr;
-    T*          data_ptr_   = nullptr;  // = mapped_ptr_
+    void* mapped_ptr_ = nullptr;
+    T*    data_ptr_   = nullptr;  // = mapped_ptr_
 
     // Fishes will put their .sock files in this folder, and each folder is associated with a single underlying
     // shared memfd. Therefore in a NUMA setting, we may have multiple such folders
@@ -234,10 +234,10 @@ class SharedMemory {
 
    public:
     explicit SharedMemory(const std::string& name, const TempRoot& tempRoot) noexcept :
-        name_(name),
         shared_dir_(tempRoot.prefix + "/" + make_sentinel_base(name)),
         init_lock_path_(shared_dir_ + "/init_lock"),
-        socket_path_(shared_dir_ + "/" + std::to_string(getpid()) + ".sock") {}
+        socket_path_(shared_dir_ + "/" + std::to_string(getpid()) + "."
+                     + std::to_string(detail::next_socket_id()) + ".sock") {}
 
     ~SharedMemory() noexcept {
         if (!socket_path_.empty())
@@ -265,8 +265,6 @@ class SharedMemory {
 
     bool is_serving() const noexcept { return server_thread_.joinable(); }
 
-    const std::string& name() const noexcept { return name_; }
-
     const T& get() const noexcept {
         assert(data_ptr_ != nullptr);
 
@@ -275,7 +273,6 @@ class SharedMemory {
 
    private:
     void swap(SharedMemory& other) noexcept {
-        std::swap(name_, other.name_);
         std::swap(mapped_ptr_, other.mapped_ptr_);
         std::swap(data_ptr_, other.data_ptr_);
         std::swap(shared_dir_, other.shared_dir_);
@@ -376,10 +373,8 @@ class SharedMemory {
             }
         }
         else if (errno == ECONNREFUSED || errno == ENOENT)
-        {
             // Failed to connect, clean up dead peer
             unlink(their_path.c_str());
-        }
 
         return {};
     }
@@ -479,7 +474,10 @@ class SharedMemory {
     }
 
    public:
-    [[nodiscard]] bool open(const T& initial_value) noexcept {
+    // If no other process serves the segment yet, it is created and init is called to
+    // construct the object in it. init returns whether it succeeded.
+    template<typename InitFunc>
+    [[nodiscard]] bool open(InitFunc&& init) noexcept {
         if (socket_path_.size() >= sizeof(sockaddr_un::sun_path))
             return false;
 
@@ -538,12 +536,21 @@ class SharedMemory {
 
             if (creator)
             {
-                // Creator is responsible for initialization
-                *mapped_mem = initial_value;
-
 #if defined(__linux__)
+                // Collapse before writing, to avoid faulting in and then copying every small page.
+                // Empty memory cannot be collapsed, so touch each huge page first.
+                for (usize i = 0; i < sizeof(T); i += 2 * 1024 * 1024)
+                    reinterpret_cast<char*>(mapped_mem)[i] = 0;
+
                 (void) madvise(mapped_mem, sizeof(T), MADV_COLLAPSE);
 #endif
+
+                // Creator is responsible for initialization
+                if (!init(mapped_mem))
+                {
+                    munmap(mapped_mem, sizeof(T));
+                    return false;
+                }
             }
 
             mapped_ptr_ = data_ptr_ = mapped_mem;
@@ -573,32 +580,28 @@ class SharedMemory {
             unlink(socket_path_.c_str());
             if (bind(server_fd.get(), reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == -1
                 || listen(server_fd.get(), 5) == -1)
-            {
                 return false;
-            }
 
             // Don't release the init lock until we've actually made a socket that
             // other fishes can use.
             server_thread_ = make_server_thread(std::move(memfd), std::move(shutdown_receiver),
                                                 std::move(server_fd));
             if (!server_thread_.joinable())
-            {
                 return false;
-            }
         }
 
         return true;
     }
 };
 
-template<typename T>
+template<typename T, typename InitFunc>
 [[nodiscard]] std::optional<SharedMemory<T>> create_shared(const std::string& name,
-                                                           const T& initial_value) noexcept {
+                                                           InitFunc&&         init) noexcept {
     auto tempRoot = TempRoot::get_temp_root();
     if (!tempRoot.has_value())
         return std::nullopt;
     SharedMemory<T> shm(name, *tempRoot);
-    if (shm.open(initial_value))
+    if (shm.open(std::forward<InitFunc>(init)))
         return shm;
     return std::nullopt;
 }

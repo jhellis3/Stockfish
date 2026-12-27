@@ -61,6 +61,9 @@ class AffineTransformSparseInput {
 
 #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
     static constexpr IndexType ChunkSize = 4;
+#elif defined(USE_SSE2) && !defined(__VSX__)
+    // The PowerPC VSX build also sets USE_SSE2 and uses the dense weight layout.
+    static constexpr IndexType ChunkSize = 2;
 #else
     static constexpr IndexType ChunkSize = 1;
 #endif
@@ -82,29 +85,22 @@ class AffineTransformSparseInput {
     }
 
     static constexpr IndexType get_weight_index(IndexType i) {
-#if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8) \
-     || defined(USE_RVV))
-        return get_weight_index_scrambled(i);
-#else
-        return i;
+#if !defined(USE_RVV) && (defined(USE_SSE2) || defined(USE_NEON))
+        if constexpr (ChunkSize == 1)
+            return i;
 #endif
+        return get_weight_index_scrambled(i);
     }
 
     // Read network parameters
     bool read_parameters(std::istream& stream) {
         read_little_endian<BiasType>(stream, biases, OutputDimensions);
+
+        // Read in bulk, as reading one weight at a time is slow
+        WeightType buffer[OutputDimensions * PaddedInputDimensions];
+        read_little_endian<WeightType>(stream, buffer, OutputDimensions * PaddedInputDimensions);
         for (IndexType i = 0; i < OutputDimensions * PaddedInputDimensions; ++i)
-            weights[get_weight_index(i)] = read_little_endian<WeightType>(stream);
-
-        return !stream.fail();
-    }
-
-    // Write network parameters
-    bool write_parameters(std::ostream& stream) const {
-        write_little_endian<BiasType>(stream, biases, OutputDimensions);
-
-        for (IndexType i = 0; i < OutputDimensions * PaddedInputDimensions; ++i)
-            write_little_endian<WeightType>(stream, weights[get_weight_index(i)]);
+            weights[get_weight_index(i)] = buffer[i];
 
         return !stream.fail();
     }
@@ -176,23 +172,27 @@ class AffineTransformSparseInput {
         // into separate dependency chains and merge at the end
         constexpr IndexType NumRegs =
     #if (defined(USE_VNNI) && defined(USE_AVX512)) || defined(USE_NEON_DOTPROD)
+          // Most NEON impls have late forwarding of the vdotq accumulation,
+          // making the split unnecessary, but Apple silicon does not.
           3 * NumAccums;
     #elif defined(USE_AVXVNNI)
           2 * NumAccums;
     #else
+          // We don't split on AVX2/SSSE3 because the dependency chain is the
+          // 1-cycle (v)paddd, and the latency of the other instrs is immaterial.
           NumAccums;
     #endif
 
         const outvec_t* biasvec = reinterpret_cast<const outvec_t*>(biases);
         outvec_t        acc[NumRegs];
-        for (IndexType k = 0; k < NumAccums; ++k)
+        UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
             acc[k] = biasvec[k];
 
     #if defined(USE_AVXVNNI)
-        for (IndexType k = NumAccums; k < NumRegs; ++k)
+        UNROLLED_FOR (IndexType k = NumAccums; k < NumRegs; ++k)
             acc[k] = vec_set_32(0);
     #elif defined(USE_NEON_DOTPROD)
-        for (IndexType k = NumAccums; k < NumRegs; ++k)
+        UNROLLED_FOR (IndexType k = NumAccums; k < NumRegs; ++k)
             acc[k] = vdupq_n_s32(0);
     #endif
 
@@ -220,7 +220,7 @@ class AffineTransformSparseInput {
               reinterpret_cast<const invec_t*>(&weights_cp[i1 * OutputDimensions * ChunkSize]);
             const auto col2 =
               reinterpret_cast<const invec_t*>(&weights_cp[i2 * OutputDimensions * ChunkSize]);
-            for (IndexType k = 0; k < NumAccums; ++k)
+            UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
             {
                 vec_add_dpbusd_32(acc[k], in0, col0[k]);
                 vec_add_dpbusd_32(acc[k + NumAccums], in1, col1[k]);
@@ -238,7 +238,7 @@ class AffineTransformSparseInput {
             const invec_t in = vec_load_32(input + i * sizeof(i32));
             const auto    col =
               reinterpret_cast<const invec_t*>(&weights_cp[i * OutputDimensions * ChunkSize]);
-            for (IndexType k = 0; k < NumAccums; ++k)
+            UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
                 vec_add_dpbusd_32(acc[k], in, col[k]);
         }
     #else
@@ -262,7 +262,11 @@ class AffineTransformSparseInput {
             #endif
         #endif
 
-        #ifdef FIX_GCC15_MISOPTIMIZATION
+        // GCC also folds the AVX2 block offsets into the per-bit index,
+        // costing two extra adds for every nonzero input chunk.
+        #if defined(FIX_GCC15_MISOPTIMIZATION) \
+          || (defined(USE_AVX2) && !defined(USE_AVXVNNI) && defined(__GNUC__) \
+              && !defined(__clang__))
             asm("" : "+r"(base_addr), "+r"(weights_base));  // opt barrier
         #endif
 
@@ -286,7 +290,7 @@ class AffineTransformSparseInput {
                 const auto    col1 = reinterpret_cast<const invec_t*>(
                   &weights_base[i1 * OutputDimensions * ChunkSize]);
 
-                for (IndexType l = 0; l < NumAccums; ++l)
+                UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
                 {
                     vec_add_dpbusd_32(acc[l], in0, col0[l]);
                     vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
@@ -301,7 +305,7 @@ class AffineTransformSparseInput {
                     const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
                     const auto    col0 = reinterpret_cast<const invec_t*>(
                       &weights_base[i0 * OutputDimensions * ChunkSize]);
-                    for (IndexType l = 0; l < NumAccums; ++l)
+                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
                         vec_add_dpbusd_32(acc[l], in0, col0[l]);
                     break;
                 }
@@ -315,7 +319,7 @@ class AffineTransformSparseInput {
                       &weights_base[i0 * OutputDimensions * ChunkSize]);
                     const auto col1 = reinterpret_cast<const invec_t*>(
                       &weights_base[i1 * OutputDimensions * ChunkSize]);
-                    for (IndexType l = 0; l < NumAccums; ++l)
+                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
                     {
                         vec_add_dpbusd_32(acc[l], in0, col0[l]);
                         vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
@@ -333,7 +337,7 @@ class AffineTransformSparseInput {
                   &weights_base[i1 * OutputDimensions * ChunkSize]);
                 const auto col2 = reinterpret_cast<const invec_t*>(
                   &weights_base[i2 * OutputDimensions * ChunkSize]);
-                for (IndexType l = 0; l < NumAccums; ++l)
+                UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
                 {
                     vec_add_dpbusd_32(acc[l], in0, col0[l]);
                     vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
@@ -354,22 +358,22 @@ class AffineTransformSparseInput {
             #endif
 
                 const invec_t in = vec_load_32(input_addr);
-                for (IndexType l = 0; l < NumAccums; ++l)
+                UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
                     vec_add_dpbusd_32(acc[l], in, col[l]);
             }
         #endif
         }
 
         #if defined(USE_AVXVNNI)
-        for (IndexType l = 0; l < NumAccums; ++l)
+        UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
             acc[l] = vec_add_32(acc[l], acc[l + NumAccums]);
         #elif defined(USE_NEON_DOTPROD)
-        for (IndexType l = 0; l < NumAccums; ++l)
+        UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
             acc[l] = vaddq_s32(vaddq_s32(acc[l], acc[l + NumAccums]), acc[l + 2 * NumAccums]);
         #endif
     #endif
         outvec_t* outptr = reinterpret_cast<outvec_t*>(output);
-        for (IndexType k = 0; k < NumAccums; ++k)
+        UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
             outptr[k] = acc[k];
 
     #undef vec_set_32
@@ -378,6 +382,39 @@ class AffineTransformSparseInput {
     #ifdef vec_add_32
         #undef vec_add_32
     #endif
+#elif defined(USE_SSE2) && !defined(__VSX__)
+        // Both input bytes are at most 127, so packing a pair as a signed word
+        // keeps it positive if either input is nonzero.
+        static_assert(InputDimensions % 32 == 0);
+        const __m128i zero = _mm_setzero_si128();
+        __m128i       acc[OutputDimensions / 4];
+        for (IndexType o = 0; o < OutputDimensions / 4; ++o)
+            acc[o] = _mm_load_si128(reinterpret_cast<const __m128i*>(biases) + o);
+
+        for (IndexType base = 0; base < InputDimensions; base += 32)
+        {
+            const auto* x     = reinterpret_cast<const __m128i*>(input + base);
+            const auto  pairs = _mm_packs_epi16(_mm_load_si128(x), _mm_load_si128(x + 1));
+            u64         bits  = u16(~_mm_movemask_epi8(_mm_cmpeq_epi8(pairs, zero)));
+            while (bits)
+            {
+                const IndexType i    = base + 2 * pop_lsb(bits);
+                const u32       pair = load_as<u16>(input + i);
+                const auto      in   = _mm_set1_epi32((pair & 0xff) | ((pair & 0xff00) << 8));
+                const auto* row = reinterpret_cast<const __m128i*>(&weights[i * OutputDimensions]);
+                UNROLLED_FOR (IndexType o = 0; o < OutputDimensions / 8; ++o)
+                {
+                    const auto w     = _mm_load_si128(row + o);
+                    const auto signs = _mm_cmpgt_epi8(zero, w);
+                    acc[2 * o] =
+                      _mm_add_epi32(acc[2 * o], _mm_madd_epi16(in, _mm_unpacklo_epi8(w, signs)));
+                    acc[2 * o + 1] = _mm_add_epi32(acc[2 * o + 1],
+                                                   _mm_madd_epi16(in, _mm_unpackhi_epi8(w, signs)));
+                }
+            }
+        }
+        for (IndexType o = 0; o < OutputDimensions / 4; ++o)
+            _mm_store_si128(reinterpret_cast<__m128i*>(output) + o, acc[o]);
 #elif defined(USE_RVV)
         // we don't support larger for now
         static_assert(OutputDimensions <= 128 * 8 / 32);
@@ -426,7 +463,7 @@ class AffineTransformSparseInput {
 
     #undef RVV_SPARSE_PROPAGATE
 #else
-        // Use dense implementation for the other architectures.
+        // Use the fallback implementation for the other architectures.
         affine_transform_non_ssse3<InputDimensions, PaddedInputDimensions, OutputDimensions>(
           output, weights, biases, input);
 #endif
