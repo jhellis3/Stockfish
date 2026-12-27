@@ -79,8 +79,8 @@ constexpr int SEARCHEDLIST_CAPACITY = 32;
 using SearchedList                  = ValueList<Move, SEARCHEDLIST_CAPACITY>;
 
 // Reductions lookup table indexed by depth or move number.
-const std::array<int, MAX_MOVES> reductions = [] {
-    std::array<int, MAX_MOVES> table{};
+const std::array<int, MAX_PLY+8> reductions = [] {
+    std::array<int, MAX_PLY+8> table{};
     for (usize i = 1; i < table.size(); ++i)
         table[i] = int(2872 / 128.0 * std::log(i));
     return table;
