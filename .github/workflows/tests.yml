@@ -17,12 +17,14 @@ jobs:
             os: ubuntu-22.04
             compiler: g++
             comp: gcc
+            run_32bit_tests: true
             run_64bit_tests: true
             shell: bash
           - name: Ubuntu 22.04 Clang
             os: ubuntu-22.04
             compiler: clang++
             comp: clang
+            run_32bit_tests: true
             run_64bit_tests: true
             shell: bash
           - name: Android NDK aarch64
@@ -79,6 +81,14 @@ jobs:
             run_64bit_tests: true
             msys_sys: mingw64
             msys_env: x86_64-gcc
+            shell: msys2 {0}
+          - name: Windows 2022 Mingw-w64 GCC i686
+            os: windows-2022
+            compiler: g++
+            comp: mingw
+            run_32bit_tests: true
+            msys_sys: mingw32
+            msys_env: i686-gcc
             shell: msys2 {0}
           - name: Windows 2022 Mingw-w64 Clang x86_64
             os: windows-2022
