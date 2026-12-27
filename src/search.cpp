@@ -845,8 +845,8 @@ Value Search::Worker::search(
         && !excludedMove
         && !gameCycle
         && !(ss-1)->mainLine
-        && ttData.depth > depth - (ttData.value < beta)
-        && is_valid(ttData.value))  // Can happen when !ttHit or when access race in probe()
+        && is_valid(ttData.value)  // Can happen when !ttHit or when access race in probe()
+        && ttData.depth > depth - (ttData.value < beta))
     {
         // Case A: TT entry can produce a cutoff
         if ((ttData.bound & (ttData.value >= beta ? BOUND_LOWER : BOUND_UPPER))
@@ -934,35 +934,19 @@ Value Search::Worker::search(
     {
     if (excludedMove)
         unadjustedStaticEval = eval = ss->staticEval;
-    else if (ss->ttHit)
+    else
     {
         // Never assume anything about values stored in TT
-        unadjustedStaticEval = ttData.eval;
-        if (!is_valid(unadjustedStaticEval))
-            unadjustedStaticEval = evaluate(pos);
-
+        unadjustedStaticEval = is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
         ss->staticEval = eval = to_corrected_static_eval(unadjustedStaticEval, correctionValue, rule50);
 
         // ttValue can be used as a better position evaluation
-        if (   is_valid(ttData.value)
-            && ttData.move != Move::none()
-            && ttData.value > eval
-            && ttData.bound & BOUND_LOWER)
-            eval = ttData.value;
-
-        else if (   !ourMove
-                 && ttData.value < eval
-                 && ttData.bound & BOUND_UPPER)
-            eval = ttData.value;
-    }
-    else
-    {
-        unadjustedStaticEval = evaluate(pos);
-        ss->staticEval = eval = to_corrected_static_eval(unadjustedStaticEval, correctionValue, rule50);
+        eval = supports_eval_adjustment(ttData, ss->staticEval) ? ttData.value : ss->staticEval;
 
         // Static evaluation is saved as it was before adjustment by correction history
-        ttWriter.write(posKey, VALUE_NONE, false, BOUND_NONE, DEPTH_UNSEARCHED, Move::none(),
-                       unadjustedStaticEval, tt.generation(), rule50);
+        if (!ttHit)
+            ttWriter.write(posKey, VALUE_NONE, false, BOUND_NONE, DEPTH_UNSEARCHED, Move::none(),
+                           unadjustedStaticEval, tt.generation(), rule50);
     }
 
     // Use static evaluation difference to improve quiet move ordering
@@ -1082,6 +1066,7 @@ Value Search::Worker::search(
         && !PvNode
         &&  ttCapture
         &&  ourMove
+        &&  is_valid(ttData.value)
         && !gameCycle
         && !excludedMove
         && !kingDanger
