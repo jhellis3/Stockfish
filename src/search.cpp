@@ -545,11 +545,11 @@ bool Search::Worker::iterative_deepening() {
             double bestMoveInstability = 0.67 + 2 * totBestMoveChanges / threads.size();
             auto elapsedT = elapsed();
             auto optimumT = mainThread->tm.optimum();
-            double maximumT = mainThread->tm.maximum();
+            auto maximumT = mainThread->tm.maximum();
 
             // Stop the search if we have only one legal move, or if available time elapsed
             if (   (rootMoves.size() == 1 && (elapsedT > optimumT / 16))
-                || elapsedT > std::min(4.33 * optimumT, maximumT)
+                || elapsedT > std::min(int64_t(4.33 * optimumT), maximumT)
                 || elapsedT > optimumT * fallingEval * bestMoveInstability)
             {
                 // If we are allowed to ponder do not stop the search now but

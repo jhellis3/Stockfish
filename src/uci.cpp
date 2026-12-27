@@ -578,7 +578,7 @@ std::string UCIEngine::format_score(const Score& s) {
                    //return std::string("cp ") + std::to_string((tb.win ? TB_CP : -TB_CP) - tb.plies);
                },
                [](Score::InternalUnits units) -> std::string {
-                   int rounded = std::round(units.value / 5) * 5;
+                   int rounded = int(std::round(units.value / 5) * 5);
                    return std::string("cp ") + std::to_string(rounded);
                }};
 
