@@ -26,9 +26,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <initializer_list>
-#include <iostream>
 #include <memory>
-#include <ratio>
 #include <string>
 #include <utility>
 #include "bitboard.h"

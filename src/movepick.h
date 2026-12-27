@@ -69,7 +69,6 @@ class MovePicker {
     ExtMove *                    cur, *endCur, *endBadCaptures, *endBadMoves;
     Stages                       stage;
     Stages                       first_stage;
-    int                          threshold;
     Depth                        depth;
     int                          ply;
     bool                         skipQuiets = false;

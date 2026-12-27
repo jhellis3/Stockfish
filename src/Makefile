@@ -1190,10 +1190,10 @@ profileclean:
 	@rm -rf profdir
 	@rm -f $(TEMP_DIR)/PGOBENCH.out $(TEMP_DIR)/stockfish.profdata $(call link_scratch,$(TEMP_DIR)/stockfish)
 	@rm -f bench.txt *.gcda *.gcno ./syzygy/*.gcda ./nnue/*.gcda ./nnue/features/*.gcda *.s PGOBENCH.out
-	@rm -f $(EXE).profdata *.profraw
-	@rm -f $(EXE).*args*
-	@rm -f $(EXE).*lt*
-	@rm -f $(EXE).res
+	@rm -f stockfish.profdata *.profraw
+	@rm -f stockfish.*args*
+	@rm -f stockfish.*lt*
+	@rm -f stockfish.res
 	@rm -f ./-lstdc++.res
 
 universalclean:
