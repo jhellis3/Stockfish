@@ -982,6 +982,7 @@ class TestSyzygy(metaclass=OrderedClassMembers):
 
         # Wrong, but temporarily skip.
         # self.stockfish.check_output(check_output)
+        self.stockfish.expect("bestmove *")
         self.stockfish.send_command("setoption name Syzygy50MoveRule value true")
 
 

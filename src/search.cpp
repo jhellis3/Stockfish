@@ -546,10 +546,11 @@ bool Search::Worker::iterative_deepening() {
             auto elapsedT = elapsed();
             auto optimumT = mainThread->tm.optimum();
             auto maximumT = mainThread->tm.maximum();
+            auto maxOptimum = optimumT * 5;
 
             // Stop the search if we have only one legal move, or if available time elapsed
             if (   (rootMoves.size() == 1 && (elapsedT > optimumT / 16))
-                || elapsedT > optimumT * 5
+                || elapsedT > maxOptimum
                 || elapsedT > maximumT
                 || elapsedT > optimumT * fallingEval * bestMoveInstability)
             {
