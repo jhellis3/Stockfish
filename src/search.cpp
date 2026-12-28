@@ -120,7 +120,9 @@ Value to_corrected_static_eval(const Value v, const int cv, const uint8_t r50) {
 
 bool supports_eval_adjustment(const TTData& ttData, Value staticEval) {
     return is_valid(ttData.value)
-        && (ttData.bound & (ttData.value > staticEval ? BOUND_LOWER : BOUND_UPPER));
+        && ttData.move
+        && ttData.value > staticEval
+        && (ttData.bound & BOUND_LOWER);
 }
 
 void update_correction_history(const Position& pos,
@@ -546,11 +548,10 @@ bool Search::Worker::iterative_deepening() {
             auto elapsedT = elapsed();
             auto optimumT = mainThread->tm.optimum();
             auto maximumT = mainThread->tm.maximum();
-            auto maxOptimum = optimumT * 5;
 
             // Stop the search if we have only one legal move, or if available time elapsed
             if (   (rootMoves.size() == 1 && (elapsedT > optimumT / 16))
-                || elapsedT > maxOptimum
+                || elapsedT / 5 > optimumT
                 || elapsedT > maximumT
                 || elapsedT > optimumT * fallingEval * bestMoveInstability)
             {
@@ -985,6 +986,7 @@ Value Search::Worker::search(
        // The depth condition is important for mate finding.
        if (    depth < (9 - 2 * ((ss-1)->mainLine || (ss-1)->secondaryLine || (ttData.move && !ttCapture)))
            && !ss->ttPv
+           &&  ss->ply > std::sqrt(rootDepth) + 2
            && !(thisThread->nmpGuard && nullParity)
            &&  eval - futilityMargin >= beta)
            return (702 * beta + 322 * eval) / 1024;
@@ -1319,7 +1321,7 @@ Value Search::Worker::search(
             // and if after excluding the ttMove with a reduced search we fail high over the original beta,
             // we assume this expected cut-node is not singular (multiple moves fail high),
             // and we can prune the whole subtree by returning a softbound.
-            else if (!PvNode && singularBeta >= beta)
+            else if (!PvNode && singularBeta >= beta && !kingDanger)
                 return singularBeta;
         }
 

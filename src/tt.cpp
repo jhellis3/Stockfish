@@ -47,7 +47,7 @@ namespace Stockfish {
 // value      16 bit
 // evaluation 16 bit
 //
-// The 21-bit keys are packed separately in Cluster::keys.
+// The 32-bit keys are packed separately in Cluster::keys.
 //
 // We use `bool(depth16)` as the cheap internal occupancy check, corresponding
 // to `depth == DEPTH_NONE` externally, so we offset the internal depth by DEPTH_NONE.
