@@ -112,7 +112,7 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     options.add(  //
       "MultiPV", Option(1, 1, MAX_MOVES));
 
-    options.add("Contempt", Option(20, 0, 100));
+    options.add("Contempt", Option(5, 0, 100));
 
     options.add("Move Overhead", Option(10, 0, 5000));
 

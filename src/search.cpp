@@ -1098,7 +1098,7 @@ Value Search::Worker::search(
 
     bool gameCycleExtension =    gameCycle
                               && (   PvNode
-                                  || ((ss-1)->secondaryLine && ourMove && beta < drawValue));
+                                  || ((ss-1)->secondaryLine && !ourMove && rootMoves[0].score < drawValue));
 
     bool kingDangerThem = ourMove && pos.king_danger(~us);
 
