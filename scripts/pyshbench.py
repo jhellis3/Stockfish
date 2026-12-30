@@ -86,15 +86,26 @@ def fmt_duration(seconds):
     return f"{hours} h {minutes} min {sec} s"
 
 
+def t_quantile(df):
+    """97.5% quantile of the Student t law with df degrees of freedom:
+    exact values up to 3, Wallace's approximation above"""
+    if df <= 3:
+        return (12.706, 4.303, 3.182)[df - 1]
+    z = Quantile(0.975) * (8 * df + 3) / (8 * df + 1)
+    return math.sqrt(df * (math.exp(z * z / df) - 1))
+
+
 def mean_sem(xs):
     """Mean and standard error of the mean.  The standard error is
-    infinite when there are fewer than 2 samples."""
+    infinite when there are fewer than 2 samples, and widened by the
+    ratio of the Student t and Gaussian quantiles otherwise."""
     if len(xs) < 2:
         return statistics.mean(xs), float("inf")
-    return statistics.mean(xs), statistics.stdev(xs) / math.sqrt(len(xs))
+    widen = t_quantile(len(xs) - 1) / Quantile(0.975)
+    return statistics.mean(xs), widen * statistics.stdev(xs) / math.sqrt(len(xs))
 
 
-MIN_CI_PAIRS = 3  # run pairs needed before the CI target can stop the benchmark
+MIN_CI_PAIRS = 10  # run pairs needed before the CI target can stop the benchmark
 
 
 def ci_half_width(speedups):
@@ -102,7 +113,7 @@ def ci_half_width(speedups):
     None if it cannot be computed yet"""
     if len(speedups) < 2:
         return None
-    return Quantile(0.975) * statistics.stdev(speedups) / math.sqrt(len(speedups)) * 100
+    return Quantile(0.975) * mean_sem(speedups)[1] * 100
 
 
 # --------------------------------------------------------------- topology
@@ -143,10 +154,10 @@ def windows_topology():
     class CacheDescriptor(ctypes.Structure):
         _fields_ = [
             ("level", ctypes.c_ubyte),
-            ("type", ctypes.c_ubyte),  # 0: unified, 1: instruction, 2: data
             ("associativity", ctypes.c_ubyte),
             ("line_size", ctypes.c_ushort),
             ("size", ctypes.c_ulong),
+            ("type", ctypes.c_int),  # 0: unified, 1: instruction, 2: data
         ]
 
     class InfoUnion(ctypes.Union):
@@ -229,6 +240,11 @@ def _windows_set_affinity(pid, cpus):
             raise OSError(ctypes.get_last_error(), "SetProcessAffinityMask failed")
     finally:
         kernel32.CloseHandle(handle)
+
+
+def affinity_supported():
+    """Whether set_cpu_affinity() is implemented for this platform"""
+    return hasattr(os, "sched_setaffinity") or os.name == "nt"
 
 
 def set_cpu_affinity(pid, cpus):
@@ -449,7 +465,7 @@ def run_engine(engine, commands, cpus=None):
     try:
         # The engine idles until it receives input, so pinning it now
         # cannot race with the benchmark itself.
-        if cpus is not None:
+        if cpus is not None and affinity_supported():
             try:
                 set_cpu_affinity(proc.pid, cpus)
             except (AttributeError, OSError) as e:
@@ -637,17 +653,21 @@ def main():
     else:
         cpu_sets = None
 
+    if not affinity_supported():
+        print("Warning: no cpu affinity support on this platform, running unpinned")
+
     # the engines can run concurrently if each engine fits with its
     # threads on its own set of cores
     if cpu_sets is not None and threads <= cores_per_set:
-        print(f"Isolating engines per {level}")
-        print("CPU sets:")
-        for s in cpu_sets:
-            print(
-                textwrap.fill(
-                    str(s), width=76, initial_indent="  ", subsequent_indent="  "
+        if affinity_supported():
+            print(f"Isolating engines per {level}")
+            print("CPU sets:")
+            for s in cpu_sets:
+                print(
+                    textwrap.fill(
+                        str(s), width=76, initial_indent="  ", subsequent_indent="  "
+                    )
                 )
-            )
         sequential = False
     else:
         if cpu_sets is None:
@@ -885,6 +905,12 @@ def main():
                 if m:
                     cpu = m.group(1)
                     break
+    elif os.name == "nt":
+        import winreg
+
+        key = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+            cpu = winreg.QueryValueEx(k, "ProcessorNameString")[0].strip()
     if cpu == "":
         cpu = "unknown"
     print("\nCPU:", len(groups), "x", cpu)

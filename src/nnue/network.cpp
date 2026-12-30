@@ -115,6 +115,9 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
     for (const auto& directory : dirs)
         if (evalFile.current != evalfilePath)
             load_external(directory, evalfilePath, evalFile);
+
+    if (!initialized)
+        evalFile.current.reset();
 }
 
 int Network::layer_stack(const Position& pos) const {
@@ -241,10 +244,7 @@ void Network::load_internal(EvalFile& evalFile) {
     // C++ way to prepare a buffer for a memory stream
     class MemoryBuffer: public std::basic_streambuf<char> {
        public:
-        MemoryBuffer(char* p, usize n) {
-            setg(p, p, p + n);
-            setp(p, p + n);
-        }
+        MemoryBuffer(char* p, usize n) { setg(p, p, p + n); }
     };
 
 #ifdef UNIVERSAL_BINARY_MACOS_X86_SLICE
@@ -261,14 +261,9 @@ void Network::load_internal(EvalFile& evalFile) {
         evalFile.current = evalFile.defaultName;
 }
 
-
-void Network::initialize() { initialized = true; }
-
-
 bool Network::load(std::istream& stream) {
-    initialize();
-
-    return read_parameters(stream);
+    initialized = read_parameters(stream);
+    return initialized;
 }
 
 
